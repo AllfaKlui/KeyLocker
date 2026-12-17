@@ -13,6 +13,8 @@ pub fn rgba(c: u32, a: u8) -> Color {
 pub struct Canvas<'a> {
     pub pix: Pixmap,
     pub scale: f32,
+    /// Deslocamento aplicado a tudo que é desenhado (unidades lógicas).
+    pub off: (f32, f32),
     font: &'a FontVec,
 }
 
@@ -56,7 +58,7 @@ impl<'a> Canvas<'a> {
     pub fn new(w: f32, h: f32, scale: f32, font: &'a FontVec) -> Self {
         let size = |v: f32| ((v * scale).round() as u32).clamp(1, 8192);
         let pix = Pixmap::new(size(w), size(h)).expect("sem memória para o desenho");
-        Canvas { pix, scale, font }
+        Canvas { pix, scale, off: (0.0, 0.0), font }
     }
 
     fn paint(color: Color) -> Paint<'static> {
@@ -66,16 +68,20 @@ impl<'a> Canvas<'a> {
         paint
     }
 
+    fn transform(&self) -> Transform {
+        Transform::from_translate(self.off.0, self.off.1).post_scale(self.scale, self.scale)
+    }
+
     pub fn fill_path(&mut self, path: Option<Path>, color: Color) {
         if let Some(path) = path {
-            let t = Transform::from_scale(self.scale, self.scale);
+            let t = self.transform();
             self.pix.fill_path(&path, &Self::paint(color), FillRule::Winding, t, None);
         }
     }
 
     pub fn stroke_path(&mut self, path: Option<Path>, color: Color, width: f32) {
         if let Some(path) = path {
-            let t = Transform::from_scale(self.scale, self.scale);
+            let t = self.transform();
             let stroke = Stroke { width, line_cap: LineCap::Round, ..Stroke::default() };
             self.pix.stroke_path(&path, &Self::paint(color), &stroke, t, None);
         }
@@ -104,8 +110,8 @@ impl<'a> Canvas<'a> {
     /// `x` à esquerda, `middle` no centro vertical.
     pub fn text(&mut self, x: f32, middle: f32, text: &str, size: f32, color: Color) {
         let font = self.font.as_scaled(PxScale::from(size * self.scale));
-        let baseline = (middle * self.scale + (font.ascent() + font.descent()) / 2.0).round();
-        let mut pen = x * self.scale;
+        let baseline = ((middle + self.off.1) * self.scale + (font.ascent() + font.descent()) / 2.0).round();
+        let mut pen = (x + self.off.0) * self.scale;
         let (w, h) = (self.pix.width() as i32, self.pix.height() as i32);
         let src = color.to_color_u8();
         for c in text.chars() {

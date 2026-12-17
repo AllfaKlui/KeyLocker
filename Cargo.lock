@@ -110,9 +110,10 @@ dependencies = [
 
 [[package]]
 name = "keylocker"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "ab_glyph",
+ "miniz_oxide 0.8.9",
  "sdl2",
  "tiny-skia",
  "windows-sys",

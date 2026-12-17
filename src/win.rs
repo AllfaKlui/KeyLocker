@@ -1,10 +1,12 @@
 //! Windows: janelas, bandeja, teclado, controle e laço principal.
 use ab_glyph::FontVec;
+use keylocker::brawl::{self, Match};
 use keylocker::canvas::{Area, Canvas};
-use keylocker::config::{Config, GAMEPAD, KEYBOARD};
+use keylocker::config::{Config, GAMEPAD, KEYBOARD, PANELS, PLAYER};
 use keylocker::pad::{self, Family, PadState};
-use keylocker::settings::{self, Action};
-use keylocker::state::State;
+use keylocker::replay::{clock, Player, Recording, Source, MAX_MS, SPEEDS};
+use keylocker::settings::{self, Action, Loaded};
+use keylocker::state::{Command, State};
 use keylocker::draw;
 use sdl2::controller::{Axis, Button, GameController};
 use std::cell::{Cell, RefCell};
@@ -14,6 +16,8 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::UI::Controls::Dialogs::*;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -31,6 +35,7 @@ enum Event {
     Wheel(HWND, i32),
     Tray(u32),
     CloseSettings,
+    Drop(PathBuf),
 }
 
 thread_local! {
@@ -78,6 +83,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSEWHEEL if !is_settings => {
             push(Event::Wheel(hwnd, if ((wp >> 16) as i16) > 0 { 1 } else { -1 }));
+        }
+        WM_DROPFILES => {
+            let drop = wp as HDROP;
+            let mut file = [0u16; 1024];
+            let len = DragQueryFileW(drop, 0, file.as_mut_ptr(), file.len() as u32) as usize;
+            if len > 0 {
+                push(Event::Drop(String::from_utf16_lossy(&file[..len.min(1023)]).into()));
+            }
+            DragFinish(drop);
         }
         WM_TRAY => push(Event::Tray(lp as u32)),
         WM_CLOSE => {
@@ -195,6 +209,8 @@ impl Gamepad {
             (Button::LeftShoulder, pad::LB), (Button::RightShoulder, pad::RB),
             (Button::DPadUp, pad::UP), (Button::DPadDown, pad::DOWN),
             (Button::DPadLeft, pad::LEFT), (Button::DPadRight, pad::RIGHT),
+            (Button::Paddle1, pad::R4), (Button::Paddle2, pad::L4),
+            (Button::Paddle3, pad::R5), (Button::Paddle4, pad::L5),
         ]
         .into_iter()
         .filter(|&(b, _)| p.button(b))
@@ -231,28 +247,76 @@ unsafe fn on_screen(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
     if MonitorFromPoint(center, MONITOR_DEFAULTTONULL).is_null() { (40, 40) } else { (x, y) }
 }
 
+fn game_replays_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("BrawlhallaReplays")
+}
+
+fn recordings_dir(config: &std::path::Path) -> PathBuf {
+    config.with_file_name("gravacoes")
+}
+
+/// A mais recente (o nome é a data, então a ordem alfabética serve).
+fn latest_recording(dir: &std::path::Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "klr"))
+        .max()
+}
+
+unsafe fn choose_file(dir: &std::path::Path) -> Option<PathBuf> {
+    let filter = wide("Replays e gravações\0*.replay;*.klr\0");
+    let start = wide(&dir.to_string_lossy());
+    let mut file = [0u16; 1024];
+    let mut dialog: OPENFILENAMEW = std::mem::zeroed();
+    dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    dialog.hwndOwner = SETTINGS.get();
+    dialog.lpstrFilter = filter.as_ptr();
+    dialog.lpstrFile = file.as_mut_ptr();
+    dialog.nMaxFile = file.len() as u32;
+    dialog.lpstrInitialDir = start.as_ptr();
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if GetOpenFileNameW(&mut dialog) == 0 {
+        return None;
+    }
+    let end = file.iter().position(|&c| c == 0).unwrap_or(0);
+    Some(String::from_utf16_lossy(&file[..end]).into())
+}
+
 struct App<'f> {
     cfg: Config,
     state: State,
     font: &'f FontVec,
     path: PathBuf,
     dpi: f32,
-    overlays: [Overlay; 2],
+    overlays: [Overlay; PANELS],
+    /// Replay do jogo carregado (nome do arquivo, partida).
+    game: Option<(String, Match)>,
+    /// Comandos de cada painel de jogador no último desenho.
+    flags: [u16; brawl::MAX_PLAYERS],
     hits: Vec<(Area, Action)>,
     gamepad: Option<Gamepad>,
     status: String,
     /// (painel, deslocamento do cursor) enquanto arrasta.
     drag: Option<(usize, i32, i32)>,
-    dirty: [bool; 2],
+    dirty: [bool; PANELS],
     ui_dirty: bool,
     save_at: Option<Instant>,
     settings_open: bool,
     quit: bool,
+    recording: Option<(Recording, Instant)>,
+    player: Option<Player>,
+    last_tick: Instant,
+    badge: Overlay,
+    /// (texto, cor) do aviso no topo.
+    badge_text: (String, u32),
+    /// Aviso passageiro, com a hora em que some.
+    notice: Option<(String, Instant)>,
 }
 
 impl App<'_> {
     fn changed(&mut self) {
-        self.dirty = [true, true];
+        self.dirty = [true; PANELS];
         self.ui_dirty = true;
         self.save_at = Some(Instant::now() + Duration::from_millis(500));
     }
@@ -262,6 +326,167 @@ impl App<'_> {
         if let Err(e) = self.cfg.save(&self.path) {
             self.status = format!("Não foi possível salvar: {e}");
             self.ui_dirty = true;
+        }
+    }
+
+    fn notify(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now() + Duration::from_secs(4)));
+    }
+
+    fn toggle_record(&mut self) {
+        if self.recording.is_some() {
+            return self.stop_record();
+        }
+        self.stop_play();
+        if self.cfg.keys.is_empty() && !self.state.pad.connected {
+            return self.notify("Escolha teclas ou conecte um controle");
+        }
+        self.recording = Some((Recording::new(self.cfg.keys.clone()), Instant::now()));
+        self.notice = None;
+        self.state.detecting = false;
+        self.state.recording = true;
+        self.ui_dirty = true;
+    }
+
+    fn stop_record(&mut self) {
+        let Some((rec, _)) = self.recording.take() else { return };
+        self.state.recording = false;
+        self.ui_dirty = true;
+        let t = unsafe {
+            let mut t = std::mem::zeroed();
+            GetLocalTime(&mut t);
+            t
+        };
+        let name = format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.klr",
+                           t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        let dir = recordings_dir(&self.path);
+        match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(name), rec.serialize())) {
+            Ok(()) => self.notify(format!("Gravação salva ({})", clock(rec.length))),
+            Err(e) => self.notify(format!("Erro ao salvar: {e}")),
+        }
+    }
+
+    /// Abre um replay do jogo ou uma gravação do KeyLocker.
+    fn open(&mut self, file: PathBuf) {
+        self.stop_play();
+        self.state.tab = 2;
+        self.ui_dirty = true;
+        if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("klr")) {
+            return self.play_recording(Some(file));
+        }
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let small = std::fs::metadata(&file).is_ok_and(|m| m.len() < 8 << 20);
+        let read = if small { std::fs::read(&file).ok() } else { None };
+        let Some(bytes) = read else { return self.notify("Não consegui ler o arquivo (.replay)") };
+        match brawl::parse(&bytes) {
+            Ok(m) => {
+                self.state.players = m.players.len().min(brawl::MAX_PLAYERS);
+                self.game = Some((name, m));
+                self.notify("Replay carregado. Ctrl+Shift+F7 para reproduzir");
+                self.dirty = [true; PANELS];
+            }
+            Err(e) => self.notify(format!("Replay não lido: {e}")),
+        }
+    }
+
+    fn start(&mut self, source: Source) {
+        self.stop_record();
+        self.stop_play();
+        self.state.playing = true;
+        self.state.game_playing = matches!(source, Source::Game(_));
+        self.player = Some(Player::new(source));
+        self.notice = None;
+        self.last_tick = Instant::now();
+        self.dirty = [true; PANELS];
+        self.ui_dirty = true;
+    }
+
+    fn play_recording(&mut self, file: Option<PathBuf>) {
+        match file.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| Recording::parse(&t)) {
+            Some(rec) => self.start(Source::Own(rec)),
+            None => self.notify("Nenhuma gravação para reproduzir"),
+        }
+    }
+
+    /// Replay do jogo se houver um carregado; senão a última gravação.
+    fn play_default(&mut self) {
+        match &self.game {
+            Some((_, m)) => self.start(Source::Game(m.clone())),
+            None => self.play_recording(latest_recording(&recordings_dir(&self.path))),
+        }
+    }
+
+    fn stop_play(&mut self) {
+        if self.player.take().is_some() {
+            self.state.playing = false;
+            self.state.game_playing = false;
+            self.dirty = [true; PANELS];
+            self.ui_dirty = true;
+        }
+    }
+
+    /// Nome e posição (0 = eu) de cada jogador carregado.
+    fn loaded(&self) -> Option<Loaded> {
+        let (file, m) = self.game.as_ref()?;
+        let players = m.order(self.cfg.me).into_iter().take(brawl::MAX_PLAYERS)
+            .map(|i| (m.players[i].name.clone(), m.players[i].id == self.cfg.me))
+            .collect();
+        Some(Loaded { file: file.clone(), players })
+    }
+
+    fn command(&mut self, command: Command) {
+        match (command, &mut self.player) {
+            (Command::Record, _) => self.toggle_record(),
+            (Command::Play, Some(_)) => self.stop_play(),
+            (Command::Play, None) => self.play_default(),
+            (Command::Pause, Some(p)) => p.paused ^= true,
+            (Command::Seek(ms), Some(p)) => p.seek(ms as f64),
+            (Command::Speed(step), Some(p)) => p.change_speed(step),
+            _ => {}
+        }
+    }
+
+    /// Grava ou reproduz conforme o momento e atualiza o aviso.
+    fn transport(&mut self) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_tick).as_secs_f64() * 1000.0;
+        self.last_tick = now;
+        for command in std::mem::take(&mut self.state.commands) {
+            self.command(command);
+        }
+        if let Some((rec, start)) = &mut self.recording {
+            let t = start.elapsed().as_millis().min(MAX_MS as u128) as u32;
+            rec.push(t, &self.state.pressed, self.state.pad);
+            if t >= MAX_MS {
+                self.stop_record();
+            }
+        }
+        let mut finished = false;
+        if let Some(player) = &mut self.player {
+            finished = !player.advance(elapsed);
+            if let Source::Own(rec) = &player.source {
+                let frame = rec.at(player.position as u32);
+                self.state.feed(frame.pressed, frame.pad);
+            }
+        }
+        if finished {
+            self.stop_play();
+            self.notify("Reprodução terminada");
+        }
+        if self.notice.as_ref().is_some_and(|n| now >= n.1) {
+            self.notice = None;
+        }
+    }
+
+    fn badge_content(&self) -> (String, u32) {
+        if let Some((_, start)) = &self.recording {
+            (format!("GRAVANDO {}", clock(start.elapsed().as_millis() as u32)), 0xf43f5e)
+        } else if let Some(p) = &self.player {
+            let mode = if p.paused { "PAUSADO" } else { "REPLAY" };
+            let text = format!("{mode} {} / {}  {}x", clock(p.position as u32), clock(p.length()), SPEEDS[p.speed]);
+            (text, 0x4ade80)
+        } else {
+            (self.notice.as_ref().map(|n| n.0.clone()).unwrap_or_default(), 0x22d3ee)
         }
     }
 
@@ -275,7 +500,7 @@ impl App<'_> {
             o.set_click_through(!on);
         }
         self.drag = None;
-        self.dirty = [true, true];
+        self.dirty = [true; PANELS];
         self.ui_dirty = true;
     }
 
@@ -313,11 +538,46 @@ impl App<'_> {
             Event::Click(x, y) => {
                 let (x, y) = (x / self.dpi, y / self.dpi);
                 if let Some(&(_, action)) = self.hits.iter().find(|(a, _)| a.contains(x, y)) {
-                    if action == Action::Edit {
-                        self.set_editing(!self.state.editing);
-                    } else {
-                        settings::apply(action, &mut self.cfg, &mut self.state);
-                        self.changed();
+                    match action {
+                        Action::Edit => self.set_editing(!self.state.editing),
+                        Action::Record => self.toggle_record(),
+                        Action::Play => self.command(Command::Play),
+                        Action::PlayOwn => {
+                            if self.player.is_some() {
+                                self.stop_play();
+                            } else {
+                                self.play_recording(latest_recording(&recordings_dir(&self.path)));
+                            }
+                        }
+                        Action::Open => {
+                            if let Some(file) = choose_file(&game_replays_dir()) {
+                                self.open(file);
+                            }
+                        }
+                        Action::Unload => {
+                            self.stop_play();
+                            self.game = None;
+                            self.state.players = 0;
+                            self.changed();
+                        }
+                        Action::Me(slot) => {
+                            if let Some((_, m)) = &self.game {
+                                if let Some(&i) = m.order(self.cfg.me).get(slot) {
+                                    self.cfg.me = m.players[i].id;
+                                    self.changed();
+                                }
+                            }
+                        }
+                        Action::Folder => {
+                            let dir = recordings_dir(&self.path);
+                            let _ = std::fs::create_dir_all(&dir);
+                            ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&dir.to_string_lossy()).as_ptr(),
+                                          null(), null(), SW_SHOWNORMAL);
+                        }
+                        _ => {
+                            settings::apply(action, &mut self.cfg, &mut self.state);
+                            self.changed();
+                        }
                     }
                 }
             }
@@ -348,6 +608,7 @@ impl App<'_> {
             Event::Tray(WM_LBUTTONDBLCLK) => self.open_settings(),
             Event::Tray(WM_RBUTTONUP) => self.tray_menu(),
             Event::Tray(_) => {}
+            Event::Drop(file) => self.open(file),
             Event::CloseSettings => {
                 self.settings_open = false;
                 self.state.detecting = false;
@@ -366,6 +627,7 @@ impl App<'_> {
         if self.state.editing != was_editing {
             self.set_editing(self.state.editing);
         }
+        self.transport();
         self.dirty[KEYBOARD] |= old_keys != self.state.pressed;
         self.dirty[GAMEPAD] |= old_pad != self.state.pad;
 
@@ -382,13 +644,35 @@ impl App<'_> {
 
     /// Só redesenha o que mudou.
     unsafe fn render(&mut self) {
-        for i in [KEYBOARD, GAMEPAD] {
-            let visible = self.state.visible(&self.cfg, i);
+        // Na reprodução, o teclado mostra as teclas que foram gravadas.
+        let mut view = self.cfg.clone();
+        if let Some(Source::Own(rec)) = self.player.as_ref().map(|p| &p.source) {
+            view.keys = rec.keys.clone();
+        }
+        // jogadores do replay: (nome, comandos agora), na ordem "eu primeiro"
+        let mut players = Vec::new();
+        if let Some((_, m)) = &self.game {
+            let t = self.player.as_ref().map_or(0, |p| p.position as u32);
+            for (slot, i) in m.order(self.cfg.me).into_iter().take(brawl::MAX_PLAYERS).enumerate() {
+                let now = if self.state.game_playing { m.players[i].at(t) } else { 0 };
+                if self.flags[slot] != now {
+                    self.flags[slot] = now;
+                    self.dirty[PLAYER + slot] = true;
+                }
+                players.push((m.players[i].name.clone(), now));
+            }
+        }
+        for i in 0..PANELS {
+            let visible = self.state.visible(&view, i);
             if visible && (self.dirty[i] || !self.overlays[i].shown) {
-                let canvas = if i == KEYBOARD {
-                    draw::keyboard(&self.cfg, &self.state.pressed, self.state.editing, self.dpi, self.font)
-                } else {
-                    draw::gamepad(&self.cfg, &self.state.pad, self.state.editing, self.dpi, self.font)
+                let editing = self.state.editing;
+                let canvas = match i {
+                    KEYBOARD => draw::keyboard(&view, &self.state.pressed, editing, self.dpi, self.font),
+                    GAMEPAD => draw::gamepad(&self.cfg, &self.state.pad, editing, self.dpi, self.font),
+                    _ => {
+                        let (name, now) = &players[i - PLAYER];
+                        draw::actions(&self.cfg, i - PLAYER, name, *now, editing, self.dpi, self.font)
+                    }
                 };
                 let p = self.cfg.panels[i];
                 let (x, y) = on_screen(p.x, p.y, canvas.pix.width() as i32, canvas.pix.height() as i32);
@@ -398,8 +682,17 @@ impl App<'_> {
             }
             self.overlays[i].show(visible);
         }
+        let content = self.badge_content();
+        let show = !content.0.is_empty();
+        if show && (content != self.badge_text || !self.badge.shown) {
+            let canvas = draw::badge(&content.0, content.1, self.dpi, self.font);
+            let x = (GetSystemMetrics(SM_CXSCREEN) - canvas.pix.width() as i32) / 2;
+            self.badge.present(&canvas, x, 8, 0.95);
+            self.badge_text = content;
+        }
+        self.badge.show(show);
         if self.ui_dirty && self.settings_open {
-            let (canvas, hits) = settings::render(&self.cfg, &self.state, &self.status, self.dpi, self.font);
+            let (canvas, hits) = settings::render(&self.cfg, &self.state, self.loaded().as_ref(), &self.status, self.dpi, self.font);
             self.hits = hits;
             IMAGE.with(|i| {
                 let (pixels, w, h) = &mut *i.borrow_mut();
@@ -470,19 +763,28 @@ pub fn run() {
             font: &font,
             path,
             dpi,
-            overlays: [Overlay::new(class.as_ptr()), Overlay::new(class.as_ptr())],
+            overlays: std::array::from_fn(|_| Overlay::new(class.as_ptr())),
+            game: None,
+            flags: [0; brawl::MAX_PLAYERS],
             hits: Vec::new(),
             gamepad: Gamepad::new().ok(),
             status: String::new(),
             drag: None,
-            dirty: [true, true],
+            dirty: [true; PANELS],
             ui_dirty: true,
             save_at: None,
             settings_open: true,
             quit: false,
+            recording: None,
+            player: None,
+            last_tick: Instant::now(),
+            badge: Overlay::new(class.as_ptr()),
+            badge_text: (String::new(), 0),
+            notice: None,
         };
         app.tick();
         app.render();
+        DragAcceptFiles(window, 1);
         ShowWindow(window, SW_SHOW);
 
         let mut next_tick = Instant::now();
@@ -506,7 +808,7 @@ pub fn run() {
             }
             if now >= next_raise {
                 next_raise = now + Duration::from_secs(2);
-                for o in app.overlays.iter().filter(|o| o.shown) {
+                for o in app.overlays.iter().chain([&app.badge]).filter(|o| o.shown) {
                     SetWindowPos(o.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
             }
@@ -515,6 +817,7 @@ pub fn run() {
                 app.save();
             }
         }
+        app.stop_record(); // não perde a gravação ao sair
         app.save();
         Shell_NotifyIconW(NIM_DELETE, &tray);
     }

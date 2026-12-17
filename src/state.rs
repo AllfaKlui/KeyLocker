@@ -1,5 +1,5 @@
 //! Regras: o que aparece na tela, atalhos e detecção de teclas.
-use crate::config::{Config, GAMEPAD, KEYBOARD};
+use crate::config::{Config, GAMEPAD, KEYBOARD, PLAYER};
 use crate::keys::KEYS;
 use crate::pad::PadState;
 
@@ -8,6 +8,26 @@ const SHIFT: u16 = 0x10;
 const F9: u16 = 0x78;
 const F10: u16 = 0x79;
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Command {
+    Record,
+    Play,
+    Pause,
+    Seek(i32),
+    Speed(i32),
+}
+
+/// Atalhos de gravação, sempre com Ctrl+Shift.
+const TRANSPORT: [(u16, Command); 7] = [
+    (0x77, Command::Record),     // F8
+    (0x76, Command::Play),       // F7
+    (0x75, Command::Pause),      // F6
+    (0x25, Command::Seek(-500)), // seta esquerda
+    (0x27, Command::Seek(500)),  // seta direita
+    (0x28, Command::Speed(-1)),  // seta baixo
+    (0x26, Command::Speed(1)),   // seta cima
+];
+
 #[derive(Default)]
 pub struct State {
     pub hidden: bool,
@@ -15,8 +35,19 @@ pub struct State {
     pub detecting: bool,
     pub pressed: Vec<usize>,
     pub pad: PadState,
+    pub recording: bool,
+    pub playing: bool,
+    /// Reproduzindo um replay do jogo (mostra os painéis dos jogadores).
+    pub game_playing: bool,
+    /// Jogadores do replay carregado.
+    pub players: usize,
+    /// Aba aberta na tela de configuração.
+    pub tab: u8,
+    /// Atalhos de gravação apertados nesta leitura.
+    pub commands: Vec<Command>,
     gamepad_last: bool,
     held: [bool; 2],
+    transport_held: [bool; 7],
 }
 
 impl State {
@@ -32,8 +63,17 @@ impl State {
         }
         self.held = now;
 
+        self.commands.clear();
+        for (i, (vk, command)) in TRANSPORT.iter().enumerate() {
+            let is_down = combo && down(*vk);
+            if is_down && !self.transport_held[i] {
+                self.commands.push(*command);
+            }
+            self.transport_held[i] = is_down;
+        }
+
         let mut added = false;
-        if self.detecting {
+        if self.detecting && !self.recording {
             for (i, key) in KEYS.iter().enumerate() {
                 if !key.id.starts_with("mouse") && down(key.vk) && !cfg.keys.contains(&i) {
                     cfg.keys.push(i);
@@ -43,21 +83,38 @@ impl State {
         }
         self.pressed.clear();
         self.pressed.extend(cfg.keys.iter().copied().filter(|&i| down(KEYS[i].vk)));
+        self.follow(pad);
+        added
+    }
+
+    fn follow(&mut self, pad: PadState) {
         self.pad = pad;
         if pad.active() {
             self.gamepad_last = true;
         } else if !self.pressed.is_empty() {
             self.gamepad_last = false;
         }
-        added
+    }
+
+    /// Na reprodução, o que vai para a tela é o gravado.
+    pub fn feed(&mut self, pressed: Vec<usize>, pad: PadState) {
+        self.pressed = pressed;
+        self.follow(pad);
     }
 
     pub fn visible(&self, cfg: &Config, panel: usize) -> bool {
         if !cfg.panels[panel].visible {
             return false;
         }
+        if panel >= PLAYER {
+            let loaded = panel - PLAYER < self.players;
+            return loaded && (self.editing || (self.game_playing && !self.hidden));
+        }
         if self.editing {
             return true;
+        }
+        if self.game_playing {
+            return false;
         }
         let empty = panel == KEYBOARD && cfg.keys.is_empty();
         let unused = cfg.auto_hide && (panel == GAMEPAD) != self.gamepad_last;
@@ -89,6 +146,16 @@ mod tests {
     }
 
     #[test]
+    fn transport_hotkeys_fire_once() {
+        let (mut s, mut cfg) = (State::default(), Config::default());
+        let combo = |vk| [CTRL, SHIFT, 0x77].contains(&vk);
+        s.tick(&mut cfg, combo, pad(0));
+        assert_eq!(s.commands, vec![Command::Record]);
+        s.tick(&mut cfg, combo, pad(0));
+        assert!(s.commands.is_empty());
+    }
+
+    #[test]
     fn automatic_mode_follows_last_device() {
         let (mut s, mut cfg) = (State::default(), Config { auto_hide: true, ..Config::default() });
         s.tick(&mut cfg, |_| false, pad(A));
@@ -103,6 +170,15 @@ mod tests {
         cfg.keys.clear();
         assert!(s.tick(&mut cfg, |vk| vk == b'H' as u16 || vk == 1, pad(0)));
         assert_eq!(cfg.keys, vec![index_of("H").unwrap()]);
+    }
+
+    #[test]
+    fn game_replay_swaps_panels() {
+        let (mut s, cfg) = (State { players: 2, ..State::default() }, Config::default());
+        assert!(!s.visible(&cfg, PLAYER));
+        s.game_playing = true;
+        assert!(s.visible(&cfg, PLAYER) && s.visible(&cfg, PLAYER + 1) && !s.visible(&cfg, PLAYER + 2));
+        assert!(!s.visible(&cfg, KEYBOARD));
     }
 
     #[test]

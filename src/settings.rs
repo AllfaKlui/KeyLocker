@@ -1,16 +1,18 @@
 //! Tela de configuração desenhada pelo próprio programa (sem bibliotecas de interface).
 use crate::canvas::{rgb, Area, Canvas};
-use crate::config::{Config, COLORS, GAMEPAD, KEYBOARD, MAX_SCALE, MIN_SCALE};
-use crate::draw::text_on;
+use crate::config::{Config, COLORS, GAMEPAD, KEYBOARD, MAX_SCALE, MIN_SCALE, PLAYER};
+use crate::draw::{player_color, text_on};
 use crate::keys::{index_of, KEYS, PRESETS};
 use crate::state::State;
 use ab_glyph::FontVec;
 
-pub const SIZE: (f32, f32) = (860.0, 600.0);
+pub const SIZE: (f32, f32) = (860.0, 664.0);
 const CELL: f32 = 36.0;
+const TABS: [&str; 3] = ["Teclas", "Visual", "Replay"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
+    Tab(u8),
     Preset(usize),
     Clear,
     Detect,
@@ -21,11 +23,33 @@ pub enum Action {
     Color(u32),
     Auto,
     Rate,
+    KbBoard(bool),
+    PadBody(bool),
+    Relief,
+    Extras,
+    ExtrasLeft(bool),
     Edit,
+    Record,
+    Play,
+    PlayOwn,
+    Open,
+    Folder,
+    Unload,
+    Me(usize),
+}
+
+/// Replay carregado: nome do arquivo e (jogador, é "eu") na ordem dos painéis.
+pub struct Loaded {
+    pub file: String,
+    pub players: Vec<(String, bool)>,
 }
 
 pub fn apply(action: Action, cfg: &mut Config, state: &mut State) {
     match action {
+        Action::Tab(t) => {
+            state.tab = t;
+            state.detecting = false;
+        }
         Action::Preset(i) => cfg.keys = PRESETS[i].1.iter().filter_map(|id| index_of(id)).collect(),
         Action::Clear => cfg.keys.clear(),
         Action::Detect => state.detecting = !state.detecting,
@@ -43,7 +67,15 @@ pub fn apply(action: Action, cfg: &mut Config, state: &mut State) {
         Action::Color(c) => cfg.color = c,
         Action::Auto => cfg.auto_hide ^= true,
         Action::Rate => cfg.hz = if cfg.hz == 60 { 30 } else { 60 },
+        Action::KbBoard(on) => cfg.kb_board = on,
+        Action::PadBody(on) => cfg.pad_body = on,
+        Action::Relief => cfg.relief ^= true,
+        Action::Extras => cfg.extras ^= true,
+        Action::ExtrasLeft(on) => cfg.extras_left = on,
         Action::Edit => state.editing ^= true,
+        // arquivos e reprodução: quem trata é o programa principal
+        Action::Record | Action::Play | Action::PlayOwn | Action::Open | Action::Folder
+        | Action::Unload | Action::Me(_) => {}
     }
 }
 
@@ -59,12 +91,19 @@ struct Ui<'a, 'f> {
     hits: Vec<(Area, Action)>,
 }
 
+const MUTED: u32 = 0x8b93a7;
+const WHITE: u32 = 0xe8eaf0;
+
 impl Ui<'_, '_> {
-    fn button(&mut self, a: Area, label: &str, on: bool, action: Action) {
+    fn button(&mut self, x: f32, y: f32, w: f32, label: &str, on: bool, action: Action) {
+        self.area(Area::new(x, y, w, 28.0), label, on, action);
+    }
+
+    fn area(&mut self, a: Area, label: &str, on: bool, action: Action) {
         let fill = if on { self.cfg.color } else { 0x1d2230 };
         let edge = if on { self.cfg.color } else { 0x343b4f };
         self.c.rect(a, 6.0, rgb(fill), rgb(edge));
-        let color = if on { text_on(self.cfg, true) } else { 0xe8eaf0 };
+        let color = if on { text_on(self.cfg, true) } else { WHITE };
         self.c.label(a, label, 13.0, rgb(color));
         self.hits.push((a, action));
     }
@@ -74,57 +113,117 @@ impl Ui<'_, '_> {
     }
 
     fn stepper(&mut self, x: f32, y: f32, value: f32, less: Action, more: Action) {
-        self.button(Area::new(x, y, 32.0, 28.0), "-", false, less);
+        self.button(x, y, 32.0, "-", false, less);
         let text = format!("{}%", (value * 100.0).round());
-        self.c.label(Area::new(x + 36.0, y, 56.0, 28.0), &text, 14.0, rgb(0xe8eaf0));
-        self.button(Area::new(x + 96.0, y, 32.0, 28.0), "+", false, more);
+        self.c.label(Area::new(x + 36.0, y, 56.0, 28.0), &text, 14.0, rgb(WHITE));
+        self.button(x + 96.0, y, 32.0, "+", false, more);
+    }
+
+    fn panel_row(&mut self, panel: usize, name: &str, y: f32) {
+        let p = self.cfg.panels[panel];
+        self.button(16.0, y, 190.0, name, p.visible, Action::Show(panel));
+        self.text(226.0, y + 14.0, "Tamanho", MUTED);
+        self.stepper(310.0, y, p.scale, Action::Scale(panel, -1), Action::Scale(panel, 1));
+    }
+
+    fn keys_tab(&mut self, detecting: bool) {
+        for (i, (name, _)) in PRESETS.iter().enumerate() {
+            self.button(16.0 + 74.0 * i as f32, 90.0, 68.0, name, false, Action::Preset(i));
+        }
+        self.button(312.0, 90.0, 68.0, "Limpar", false, Action::Clear);
+        let label = if detecting { "Aperte as teclas… (clique p/ parar)" } else { "Detectar teclas" };
+        self.button(596.0, 90.0, 248.0, label, detecting, Action::Detect);
+        for (i, key) in KEYS.iter().enumerate() {
+            let a = Area::new(16.0 + key.x * CELL, 140.0 + key.y * CELL, key.w * CELL - 3.0, CELL - 3.0);
+            self.area(a, key.label, self.cfg.keys.contains(&i), Action::Key(i));
+        }
+        self.text(16.0, 450.0, "Marque as teclas que devem aparecer na tela.", MUTED);
+    }
+
+    fn look_tab(&mut self) {
+        let cfg = self.cfg;
+        self.text(16.0, 104.0, "Teclado", MUTED);
+        self.button(120.0, 90.0, 180.0, "Teclas soltas", !cfg.kb_board, Action::KbBoard(false));
+        self.button(308.0, 90.0, 180.0, "Formato de teclado", cfg.kb_board, Action::KbBoard(true));
+        self.text(16.0, 144.0, "Controle", MUTED);
+        self.button(120.0, 130.0, 180.0, "Só os botões", !cfg.pad_body, Action::PadBody(false));
+        self.button(308.0, 130.0, 180.0, "Desenho do controle", cfg.pad_body, Action::PadBody(true));
+        self.button(520.0, 90.0, 180.0, "Efeito 3D", cfg.relief, Action::Relief);
+        self.text(16.0, 184.0, "Extras", MUTED);
+        self.button(120.0, 170.0, 180.0, "Mostrar L4 R4 L5 R5", cfg.extras, Action::Extras);
+        self.button(308.0, 170.0, 86.0, "Esquerda", cfg.extras_left, Action::ExtrasLeft(true));
+        self.button(402.0, 170.0, 86.0, "Direita", !cfg.extras_left, Action::ExtrasLeft(false));
+
+        self.panel_row(KEYBOARD, "Mostrar teclado", 230.0);
+        self.panel_row(GAMEPAD, "Mostrar controle", 266.0);
+        self.text(226.0, 316.0, "Opacidade", MUTED);
+        self.stepper(310.0, 302.0, cfg.opacity, Action::Opacity(-1), Action::Opacity(1));
+        self.text(16.0, 362.0, "Cor", MUTED);
+        for (i, &color) in COLORS.iter().enumerate() {
+            let a = Area::new(120.0 + 38.0 * i as f32, 348.0, 30.0, 28.0);
+            let edge = if color == cfg.color { 0xffffff } else { color };
+            self.c.rect(a, 6.0, rgb(color), rgb(edge));
+            self.hits.push((a, Action::Color(color)));
+        }
+        self.button(16.0, 396.0, 472.0, "Automático: mostrar só o que estou usando", cfg.auto_hide, Action::Auto);
+        let rate = format!("Atualização: {} vezes por segundo", cfg.hz);
+        self.button(16.0, 432.0, 472.0, &rate, false, Action::Rate);
+    }
+
+    fn replay_tab(&mut self, state: &State, loaded: Option<&Loaded>) {
+        let zone = Area::new(16.0, 90.0, 828.0, 70.0);
+        self.c.rect(zone, 10.0, rgb(0x171b26), rgb(self.cfg.color));
+        let title = loaded.map_or("Deixe seu replay aqui", |l| l.file.as_str());
+        self.c.label(Area::new(16.0, 98.0, 828.0, 28.0), title, 18.0, rgb(WHITE));
+        self.c.label(Area::new(16.0, 126.0, 828.0, 24.0),
+                     "Arraste um .replay do Brawlhalla para esta janela, ou clique para escolher", 13.0, rgb(MUTED));
+        self.hits.push((zone, Action::Open));
+
+        if let Some(l) = loaded {
+            for (slot, (name, me)) in l.players.iter().enumerate() {
+                let y = 176.0 + slot as f32 * 38.0;
+                let role = if slot == 0 { "Principal".into() } else { format!("{}º", slot + 1) };
+                self.text(16.0, y + 14.0, &role, player_color(self.cfg.color, slot));
+                let mut name = name.clone();
+                while self.c.text_width(&name, 14.0) > 170.0 && name.pop().is_some() {}
+                self.text(100.0, y + 14.0, &name, WHITE);
+                self.button(286.0, y, 80.0, "Sou eu", *me, Action::Me(slot));
+                let p = self.cfg.panels[PLAYER + slot];
+                self.button(374.0, y, 90.0, "Mostrar", p.visible, Action::Show(PLAYER + slot));
+                self.stepper(480.0, y, p.scale, Action::Scale(PLAYER + slot, -1), Action::Scale(PLAYER + slot, 1));
+            }
+            let play = if state.playing { "Parar" } else { "Reproduzir (Ctrl+Shift+F7)" };
+            self.button(16.0, 336.0, 300.0, play, state.playing, Action::Play);
+            self.button(324.0, 336.0, 140.0, "Fechar replay", false, Action::Unload);
+        }
+
+        self.text(16.0, 400.0, "Gravações do KeyLocker (teclas e controle, ao vivo)", MUTED);
+        let record = if state.recording { "Parar gravação" } else { "Gravar movimentos" };
+        self.button(16.0, 416.0, 240.0, record, state.recording, Action::Record);
+        self.button(264.0, 416.0, 240.0, "Reproduzir a última", false, Action::PlayOwn);
+        self.button(512.0, 416.0, 164.0, "Ver pasta", false, Action::Folder);
+        self.text(16.0, 468.0, "Ctrl+Shift: F8 grava · F7 reproduz · F6 pausa · setas: esquerda/direita ajustam 0,5 s, cima/baixo velocidade", MUTED);
     }
 }
 
 /// Desenha a tela e devolve as áreas clicáveis.
-pub fn render<'f>(cfg: &Config, state: &State, status: &str, dpi: f32, font: &'f FontVec)
-    -> (Canvas<'f>, Vec<(Area, Action)>) {
+pub fn render<'f>(cfg: &Config, state: &State, loaded: Option<&Loaded>, status: &str, dpi: f32,
+                  font: &'f FontVec) -> (Canvas<'f>, Vec<(Area, Action)>) {
     let mut c = Canvas::new(SIZE.0, SIZE.1, dpi, font);
     c.pix.fill(rgb(0x11141c));
     let mut ui = Ui { c, cfg, hits: Vec::new() };
-
-    ui.text(16.0, 22.0, status, 0xe8eaf0);
-    ui.text(16.0, 54.0, "Teclas que aparecem na tela", 0x8b93a7);
-    for (i, (name, _)) in PRESETS.iter().enumerate() {
-        ui.button(Area::new(16.0 + 74.0 * i as f32, 70.0, 68.0, 28.0), name, false, Action::Preset(i));
+    ui.text(16.0, 22.0, status, WHITE);
+    for (i, name) in TABS.iter().enumerate() {
+        ui.button(16.0 + 126.0 * i as f32, 44.0, 120.0, name, state.tab == i as u8, Action::Tab(i as u8));
     }
-    ui.button(Area::new(312.0, 70.0, 68.0, 28.0), "Limpar", false, Action::Clear);
-    let label = if state.detecting { "Aperte as teclas… (clique p/ parar)" } else { "Detectar teclas" };
-    ui.button(Area::new(596.0, 70.0, 248.0, 28.0), label, state.detecting, Action::Detect);
-
-    for (i, key) in KEYS.iter().enumerate() {
-        let a = Area::new(16.0 + key.x * CELL, 110.0 + key.y * CELL, key.w * CELL - 3.0, CELL - 3.0);
-        ui.button(a, key.label, cfg.keys.contains(&i), Action::Key(i));
+    match state.tab {
+        0 => ui.keys_tab(state.detecting),
+        1 => ui.look_tab(),
+        _ => ui.replay_tab(state, loaded),
     }
-
-    for (p, name, y) in [(KEYBOARD, "Mostrar teclado", 390.0), (GAMEPAD, "Mostrar controle", 426.0)] {
-        ui.button(Area::new(16.0, y, 170.0, 28.0), name, cfg.panels[p].visible, Action::Show(p));
-        ui.text(206.0, y + 14.0, "Tamanho", 0x8b93a7);
-        ui.stepper(290.0, y, cfg.panels[p].scale, Action::Scale(p, -1), Action::Scale(p, 1));
-    }
-    ui.text(206.0, 476.0, "Opacidade", 0x8b93a7);
-    ui.stepper(290.0, 462.0, cfg.opacity, Action::Opacity(-1), Action::Opacity(1));
-
-    ui.text(456.0, 404.0, "Cor", 0x8b93a7);
-    for (i, &color) in COLORS.iter().enumerate() {
-        let a = Area::new(500.0 + 38.0 * i as f32, 390.0, 30.0, 28.0);
-        let edge = if color == cfg.color { 0xffffff } else { color };
-        ui.c.rect(a, 6.0, rgb(color), rgb(edge));
-        ui.hits.push((a, Action::Color(color)));
-    }
-    ui.button(Area::new(456.0, 426.0, 388.0, 28.0), "Automático: mostrar só o que estou usando",
-              cfg.auto_hide, Action::Auto);
-    let rate = format!("Atualização: {} vezes por segundo", cfg.hz);
-    ui.button(Area::new(456.0, 462.0, 388.0, 28.0), &rate, false, Action::Rate);
-    ui.button(Area::new(16.0, 504.0, 828.0, 34.0), "Mover / redimensionar na tela",
-              state.editing, Action::Edit);
-    ui.text(16.0, 558.0, "No jogo: Ctrl+Shift+F9 mostra/oculta · Ctrl+Shift+F10 liga/desliga a edição.", 0x8b93a7);
-    ui.text(16.0, 578.0, "Use o jogo em modo janela sem bordas. Fechar esta janela mantém o overlay na bandeja.", 0x8b93a7);
+    ui.area(Area::new(16.0, 552.0, 828.0, 34.0), "Mover / redimensionar na tela", state.editing, Action::Edit);
+    ui.text(16.0, 610.0, "No jogo: Ctrl+Shift+F9 mostra/oculta · Ctrl+Shift+F10 liga/desliga a edição.", MUTED);
+    ui.text(16.0, 634.0, "Use o jogo em modo janela sem bordas. Fechar esta janela mantém o overlay na bandeja.", MUTED);
     (ui.c, ui.hits)
 }
 

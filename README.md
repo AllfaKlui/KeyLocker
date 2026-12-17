@@ -27,6 +27,50 @@ os movimentos do controle. Não precisa de OBS.
 | Ctrl+Shift+F9 | mostrar / ocultar |
 | Ctrl+Shift+F10 | mover (arrastar) e redimensionar (roda do mouse) |
 
+## Replay do Brawlhalla
+
+Na aba **Replay**, arraste um arquivo `.replay` (ficam em
+`%USERPROFILE%\BrawlhallaReplays`) ou clique na área para escolher.
+
+1. Clique em **Sou eu** no seu nome. O KeyLocker lembra nos próximos replays.
+2. Você aparece como painel principal e os outros como 2º, 3º e 4º.
+3. Abra o mesmo replay no jogo e aperte **Ctrl+Shift+F7** quando ele começar.
+   Ajuste com Ctrl+Shift+← e →.
+
+O painel mostra ações do jogo (pular, ataque leve, esquiva...), não as teclas
+físicas. Atualizações do jogo podem mudar o formato do arquivo.
+
+Formato do arquivo documentado por
+[BrawlhallaReplayLibrary](https://github.com/allhailcheese/BrawlhallaReplayLibrary) (MIT).
+
+## Visual
+
+Na aba **Visual**: teclas soltas ou em formato de teclado, só botões ou desenho
+do controle, efeito 3D e coluna de botões extras (L4, R4, L5, R5) à esquerda ou
+à direita. Os extras só acendem em controles que os informam separadamente (como
+Xbox Elite e DualSense Edge); nos demais, o botão traseiro costuma repetir outro.
+
+## Gravar e rever no replay
+
+O KeyLocker grava os seus movimentos e os mostra de novo enquanto você assiste
+ao replay do jogo.
+
+1. Quando a partida começar, aperte **Ctrl+Shift+F8**. Aperte de novo no fim.
+2. Abra o replay no jogo, deixe no começo e aperte **Ctrl+Shift+F7** junto com o
+   início dele.
+3. Ajuste a sincronia se precisar.
+
+| Atalho | Ação |
+|---|---|
+| Ctrl+Shift+F8 | gravar / parar |
+| Ctrl+Shift+F7 | reproduzir a última / parar |
+| Ctrl+Shift+F6 | pausar / continuar |
+| Ctrl+Shift+← e → | voltar / avançar 0,5 s |
+| Ctrl+Shift+↓ e ↑ | velocidade (0,25x a 2x) |
+
+A sincronia é manual: o KeyLocker não lê o arquivo de replay do jogo. Só dá para
+rever partidas gravadas pelo KeyLocker.
+
 ## Compilar
 
 Instale o [Rust](https://rustup.rs), o *Visual Studio Build Tools* (C++) e o
@@ -51,8 +95,10 @@ No GitHub, a aba **Actions** gera o `.exe` (artefato `KeyLocker-windows`).
 
 ## Privacidade
 
-Consulta apenas o estado atual das teclas. Não grava o que é digitado e não usa
-a internet. As preferências ficam em `%APPDATA%\KeyLocker\config.ini`.
+Não usa a internet. Só grava quando você pede, e apenas as teclas escolhidas para
+aparecer na tela, além do controle. Um aviso fica visível durante a gravação. Os
+arquivos ficam em `%APPDATA%\KeyLocker\gravacoes` e as preferências em
+`%APPDATA%\KeyLocker\config.ini`.
 
 ## Testes
 

@@ -15,6 +15,11 @@ pub const UP: u32 = 1 << 11;
 pub const DOWN: u32 = 1 << 12;
 pub const LEFT: u32 = 1 << 13;
 pub const RIGHT: u32 = 1 << 14;
+// botões extras (traseiros), quando o controle os informa
+pub const L4: u32 = 1 << 15;
+pub const R4: u32 = 1 << 16;
+pub const L5: u32 = 1 << 17;
+pub const R5: u32 = 1 << 18;
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub enum Family {
@@ -38,7 +43,7 @@ impl Family {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct PadState {
     pub connected: bool,
     pub family: Family,

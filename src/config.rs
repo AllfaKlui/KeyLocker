@@ -7,6 +7,10 @@ pub const MAX_SCALE: f32 = 4.0;
 pub const COLORS: [u32; 6] = [0x22d3ee, 0x4ade80, 0xfacc15, 0xfb923c, 0xf43f5e, 0xa78bfa];
 pub const KEYBOARD: usize = 0;
 pub const GAMEPAD: usize = 1;
+/// Painéis dos jogadores de um replay: PLAYER (eu), PLAYER+1, ...
+pub const PLAYER: usize = 2;
+pub const PANELS: usize = PLAYER + crate::brawl::MAX_PLAYERS;
+const NAMES: [&str; PANELS] = ["keyboard", "gamepad", "player1", "player2", "player3", "player4"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Panel {
@@ -19,27 +23,40 @@ pub struct Panel {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Config {
     pub keys: Vec<usize>,
-    /// [teclado, controle]
-    pub panels: [Panel; 2],
+    /// [teclado, controle, jogador 1..4]
+    pub panels: [Panel; PANELS],
     pub opacity: f32,
     pub color: u32,
     pub auto_hide: bool,
     /// Atualizações por segundo: 30 (PC fraco) ou 60.
     pub hz: u32,
+    /// Teclado com cara de teclado (false = teclas soltas).
+    pub kb_board: bool,
+    /// Desenho do controle atrás dos botões.
+    pub pad_body: bool,
+    pub relief: bool,
+    pub extras: bool,
+    pub extras_left: bool,
+    /// Conta do Brawlhalla escolhida como "eu" (0 = ninguém).
+    pub me: u32,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Config {
             keys: PRESETS[0].1.iter().filter_map(|id| index_of(id)).collect(),
-            panels: [
-                Panel { x: 40, y: 500, scale: 1.0, visible: true },
-                Panel { x: 420, y: 500, scale: 1.0, visible: true },
-            ],
+            panels: [(40, 500), (420, 500), (40, 90), (380, 90), (40, 260), (380, 260)]
+                .map(|(x, y)| Panel { x, y, scale: 1.0, visible: true }),
             opacity: 0.9,
             color: COLORS[0],
             auto_hide: false,
             hz: 60,
+            kb_board: false,
+            pad_body: false,
+            relief: false,
+            extras: false,
+            extras_left: false,
+            me: 0,
         }
     }
 }
@@ -51,8 +68,16 @@ impl Config {
             let value = value.trim();
             match name.trim() {
                 "keys" => cfg.keys = value.split(',').filter_map(index_of).collect(),
-                "keyboard" => parse_panel(value, &mut cfg.panels[KEYBOARD]),
-                "gamepad" => parse_panel(value, &mut cfg.panels[GAMEPAD]),
+                n if NAMES.contains(&n) => {
+                    let i = NAMES.iter().position(|x| *x == n).unwrap_or(0);
+                    parse_panel(value, &mut cfg.panels[i])
+                }
+                "kb_board" => cfg.kb_board = value == "true",
+                "pad_body" => cfg.pad_body = value == "true",
+                "relief" => cfg.relief = value == "true",
+                "extras" => cfg.extras = value == "true",
+                "extras_left" => cfg.extras_left = value == "true",
+                "me" => cfg.me = value.parse().unwrap_or(0),
                 "opacity" => {
                     if let Ok(v) = value.parse::<f32>() {
                         cfg.opacity = v.clamp(0.2, 1.0);
@@ -74,11 +99,18 @@ impl Config {
     pub fn serialize(&self) -> String {
         let ids: Vec<_> = self.keys.iter().map(|&i| KEYS[i].id).collect();
         let panel = |p: &Panel| format!("{},{},{},{}", p.x, p.y, p.scale, p.visible);
-        format!(
-            "keys={}\nkeyboard={}\ngamepad={}\nopacity={}\ncolor={:06x}\nauto_hide={}\nhz={}\n",
-            ids.join(","), panel(&self.panels[KEYBOARD]), panel(&self.panels[GAMEPAD]),
-            self.opacity, self.color, self.auto_hide, self.hz
-        )
+        let mut out = format!(
+            "keys={}\nopacity={}\ncolor={:06x}\nauto_hide={}\nhz={}\n",
+            ids.join(","), self.opacity, self.color, self.auto_hide, self.hz
+        );
+        out += &format!(
+            "kb_board={}\npad_body={}\nrelief={}\nextras={}\nextras_left={}\nme={}\n",
+            self.kb_board, self.pad_body, self.relief, self.extras, self.extras_left, self.me
+        );
+        for (name, p) in NAMES.iter().zip(&self.panels) {
+            out += &format!("{name}={}\n", panel(p));
+        }
+        out
     }
 
     /// Arquivo ausente ou estragado nunca impede o programa de abrir.
@@ -113,7 +145,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let mut cfg = Config { opacity: 0.5, hz: 30, color: 0x00ff00, ..Config::default() };
+        let mut cfg = Config { opacity: 0.5, hz: 30, color: 0x00ff00, pad_body: true, me: 77, ..Config::default() };
         cfg.panels[GAMEPAD].x = -123;
         assert_eq!(Config::parse(&cfg.serialize()), cfg);
     }
