@@ -39,6 +39,10 @@ pub struct Config {
     pub extras_left: bool,
     /// Conta do Brawlhalla escolhida como "eu" (0 = ninguém).
     pub me: u32,
+    /// Índice em `keys::MODELS`.
+    pub model: u8,
+    /// Procurar versão nova ao abrir.
+    pub auto_update: bool,
 }
 
 impl Default for Config {
@@ -57,6 +61,8 @@ impl Default for Config {
             extras: false,
             extras_left: false,
             me: 0,
+            model: 0,
+            auto_update: true,
         }
     }
 }
@@ -72,12 +78,14 @@ impl Config {
                     let i = NAMES.iter().position(|x| *x == n).unwrap_or(0);
                     parse_panel(value, &mut cfg.panels[i])
                 }
+                "auto_update" => cfg.auto_update = value != "false",
                 "kb_board" => cfg.kb_board = value == "true",
                 "pad_body" => cfg.pad_body = value == "true",
                 "relief" => cfg.relief = value == "true",
                 "extras" => cfg.extras = value == "true",
                 "extras_left" => cfg.extras_left = value == "true",
                 "me" => cfg.me = value.parse().unwrap_or(0),
+                "model" => cfg.model = value.parse().ok().filter(|&m: &u8| m < 3).unwrap_or(0),
                 "opacity" => {
                     if let Ok(v) = value.parse::<f32>() {
                         cfg.opacity = v.clamp(0.2, 1.0);
@@ -104,8 +112,8 @@ impl Config {
             ids.join(","), self.opacity, self.color, self.auto_hide, self.hz
         );
         out += &format!(
-            "kb_board={}\npad_body={}\nrelief={}\nextras={}\nextras_left={}\nme={}\n",
-            self.kb_board, self.pad_body, self.relief, self.extras, self.extras_left, self.me
+            "auto_update={}\nmodel={}\nkb_board={}\npad_body={}\nrelief={}\nextras={}\nextras_left={}\nme={}\n",
+            self.auto_update, self.model, self.kb_board, self.pad_body, self.relief, self.extras, self.extras_left, self.me
         );
         for (name, p) in NAMES.iter().zip(&self.panels) {
             out += &format!("{name}={}\n", panel(p));
@@ -145,7 +153,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let mut cfg = Config { opacity: 0.5, hz: 30, color: 0x00ff00, pad_body: true, me: 77, ..Config::default() };
+        let mut cfg = Config { opacity: 0.5, hz: 30, color: 0x00ff00, pad_body: true, me: 77, model: 2, auto_update: false, ..Config::default() };
         cfg.panels[GAMEPAD].x = -123;
         assert_eq!(Config::parse(&cfg.serialize()), cfg);
     }

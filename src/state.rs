@@ -43,6 +43,9 @@ pub struct State {
     pub players: usize,
     /// Aba aberta na tela de configuração.
     pub tab: u8,
+    /// Texto da situação da atualização e se há versão nova para instalar.
+    pub update_text: String,
+    pub update_ready: bool,
     /// Atalhos de gravação apertados nesta leitura.
     pub commands: Vec<Command>,
     gamepad_last: bool,

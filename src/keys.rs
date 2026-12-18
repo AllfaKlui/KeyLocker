@@ -47,7 +47,112 @@ pub const KEYS: &[Key] = keys![
     ("num0","N 0",0x60,19.0,5.25,2.0), ("numdec","N ,",0x6E,21.0,5.25,1.0),
     ("mouse1","M1",0x01,0.0,6.5,1.5), ("mouse3","M3",0x04,1.5,6.5,1.5), ("mouse2","M2",0x02,3.0,6.5,1.5),
     ("mouse4","M4",0x05,4.5,6.5,1.5), ("mouse5","M5",0x06,6.0,6.5,1.5),
+    ("insert","Ins",0x2D,15.5,1.25,1.0), ("home","Home",0x24,16.5,1.25,1.0), ("pageup","PgUp",0x21,17.5,1.25,1.0),
+    ("delete","Del",0x2E,15.5,2.25,1.0), ("end","End",0x23,16.5,2.25,1.0), ("pagedown","PgDn",0x22,17.5,2.25,1.0),
 ];
+
+/// Modelos de teclado. A identidade de cada tecla é a posição física; muda só o desenho.
+pub const MODELS: [&str; 3] = ["ABNT2 (Brasil)", "US completo", "US 75% (AK820)"];
+pub const US75: u8 = 2;
+
+/// Como uma tecla aparece num modelo.
+#[derive(Clone, Copy)]
+pub struct Look {
+    pub label: &'static str,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+}
+
+/// `None` quando o modelo não tem essa tecla.
+pub fn look(model: u8, index: usize) -> Option<Look> {
+    let k = &KEYS[index];
+    let mut l = Look { label: k.label, x: k.x, y: k.y, w: k.w };
+    if model == 0 {
+        return Some(l);
+    }
+    // teclados US não têm as duas teclas extras do ABNT2
+    if matches!(k.id, "backslash" | "slash") {
+        return None;
+    }
+    // mesma posição física, outra legenda
+    l.label = match k.id {
+        "apostrophe" => "`",
+        "acute" => "[",
+        "lbracket" => "]",
+        "rbracket" => "\\",
+        "cedilla" => ";",
+        "tilde" => "'",
+        "semicolon" => "/",
+        "ralt" => "Alt D",
+        _ => l.label,
+    };
+    let (x, w) = match k.id {
+        "rbracket" => (13.5, 1.5),
+        "enter" => (12.75, 2.25),
+        "lshift" => (0.0, 2.25),
+        _ => (l.x, l.w),
+    };
+    (l.x, l.w) = (x, w);
+    match k.id {
+        "rbracket" => l.y = 2.25,
+        "enter" => l.y = 3.25,
+        _ => {}
+    }
+    if model != US75 {
+        return Some(l);
+    }
+    if k.id.starts_with("num") || k.id == "insert" {
+        return None;
+    }
+    let spot = match k.id {
+        "delete" => Some((15.25, 0.0, 1.0)),
+        "home" => Some((15.25, 1.25, 1.0)),
+        "pageup" => Some((15.25, 2.25, 1.0)),
+        "pagedown" => Some((15.25, 3.25, 1.0)),
+        "end" => Some((15.25, 4.25, 1.0)),
+        "rshift" => Some((12.25, 4.25, 1.75)),
+        "up" => Some((14.1, 4.45, 1.0)),
+        "left" => Some((13.1, 5.45, 1.0)),
+        "down" => Some((14.1, 5.45, 1.0)),
+        "right" => Some((15.1, 5.45, 1.0)),
+        "ralt" => Some((10.0, 5.25, 1.0)),
+        // a tecla Fn fica entre Alt e Ctrl, mas o Windows não a enxerga
+        "rctrl" => Some((12.0, 5.25, 1.0)),
+        _ => None,
+    };
+    if let Some((x, y, w)) = spot {
+        (l.x, l.y, l.w) = (x, y, w);
+    } else if l.y == 0.0 && l.x > 0.0 {
+        // fileira F mais junta que no teclado completo
+        let n = k.vk - 0x70;
+        l.x = 1.25 + f32::from(n) + f32::from(n / 4) * 0.25;
+    }
+    if k.id.starts_with("mouse") {
+        l.y = 6.7;
+    }
+    Some(l)
+}
+
+/// Código físico das teclas de pontuação, cujo código virtual muda com o idioma do Windows.
+pub fn scan_code(vk: u16) -> Option<u32> {
+    Some(match vk {
+        0xC0 => 0x29,
+        0xBD => 0x0C,
+        0xBB => 0x0D,
+        0xDB => 0x1A,
+        0xDD => 0x1B,
+        0xBA => 0x27,
+        0xDE => 0x28,
+        0xDC => 0x2B,
+        0xE2 => 0x56,
+        0xBC => 0x33,
+        0xBE => 0x34,
+        0xBF => 0x35,
+        0xC1 => 0x73,
+        _ => return None,
+    })
+}
 
 pub const PRESETS: &[(&str, &[&str])] = &[
     ("WASD", &["W", "A", "S", "D", "lshift", "space"]),
@@ -86,8 +191,8 @@ fn squeeze(mut spans: Vec<(f32, f32)>) -> impl Fn(f32) -> f32 {
 }
 
 /// Posições das teclas escolhidas (em unidades de tecla), largura e altura.
-pub fn compact_layout(selected: &[usize]) -> (Vec<Placed>, f32, f32) {
-    let keys = || selected.iter().map(|&i| (i, &KEYS[i]));
+pub fn compact_layout(selected: &[usize], model: u8) -> (Vec<Placed>, f32, f32) {
+    let keys = || selected.iter().filter_map(move |&i| Some((i, look(model, i)?)));
     let mx = squeeze(keys().map(|(_, k)| (k.x, k.x + k.w)).collect());
     let my = squeeze(keys().map(|(_, k)| (k.y, k.y + 1.0)).collect());
     let placed: Vec<_> = keys()
@@ -118,7 +223,14 @@ mod tests {
 
     #[test]
     fn layout_never_overlaps() {
-        let (p, _, _) = compact_layout(&(0..KEYS.len()).collect::<Vec<_>>());
+        let (p, _, _) = compact_layout(&(0..KEYS.len()).collect::<Vec<_>>(), 0);
+        check(&p);
+        for model in 1..3 {
+            check(&compact_layout(&(0..KEYS.len()).collect::<Vec<_>>(), model).0);
+        }
+    }
+
+    fn check(p: &[Placed]) {
         for (i, a) in p.iter().enumerate() {
             for b in &p[i + 1..] {
                 assert!(a.x + a.w <= b.x + 1e-4 || b.x + b.w <= a.x + 1e-4
@@ -130,7 +242,18 @@ mod tests {
     #[test]
     fn distant_keys_are_brought_closer() {
         let ids = [index_of("Q").unwrap(), index_of("P").unwrap()];
-        assert!(compact_layout(&ids).1 < 3.0);
-        assert_eq!(compact_layout(&[]).1, 0.0);
+        assert!(compact_layout(&ids, 0).1 < 3.0);
+        assert_eq!(compact_layout(&[], 0).1, 0.0);
+    }
+
+    #[test]
+    fn us_keyboard_has_slash_and_backslash() {
+        let slash = look(US75, index_of("semicolon").unwrap()).unwrap();
+        let back = look(US75, index_of("rbracket").unwrap()).unwrap();
+        assert_eq!((slash.label, back.label), ("/", "\\"));
+        // posições físicas: / é o scan 0x35 e \ é o 0x2B
+        assert_eq!(scan_code(KEYS[index_of("semicolon").unwrap()].vk), Some(0x35));
+        assert_eq!(scan_code(KEYS[index_of("rbracket").unwrap()].vk), Some(0x2B));
+        assert!(look(US75, index_of("num1").unwrap()).is_none());
     }
 }

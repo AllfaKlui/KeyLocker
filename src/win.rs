@@ -27,6 +27,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const WM_TRAY: u32 = WM_APP + 1;
 
 /// O procedimento de janela só anota o que aconteceu; o laço principal trata.
+enum Msg {
+    Found(String, String),
+    Current,
+    Failed(String),
+    Downloaded,
+}
+
 enum Event {
     Click(f32, f32),
     DragStart(HWND),
@@ -231,7 +238,18 @@ impl Gamepad {
 }
 
 fn key_down(vk: u16) -> bool {
-    unsafe { (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0 }
+    unsafe {
+        // Pontuação: parte da posição física e pergunta o código no idioma do jogo.
+        let vk = match keylocker::keys::scan_code(vk) {
+            Some(scan) => {
+                let thread = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
+                match MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, GetKeyboardLayout(thread)) {
+                    0 => vk,
+                    real => real as u16,
+                }
+            }
+            None => vk,
+        }; (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0 }
 }
 
 fn load_font() -> Option<FontVec> {
@@ -283,6 +301,10 @@ unsafe fn choose_file(dir: &std::path::Path) -> Option<PathBuf> {
     Some(String::from_utf16_lossy(&file[..end]).into())
 }
 
+fn exe_path() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| "keylocker.exe".into())
+}
+
 struct App<'f> {
     cfg: Config,
     state: State,
@@ -312,6 +334,10 @@ struct App<'f> {
     badge_text: (String, u32),
     /// Aviso passageiro, com a hora em que some.
     notice: Option<(String, Instant)>,
+    updates: std::sync::mpsc::Receiver<Msg>,
+    tx: std::sync::mpsc::Sender<Msg>,
+    found: Option<String>,
+    restart: bool,
 }
 
 impl App<'_> {
@@ -326,6 +352,72 @@ impl App<'_> {
         if let Err(e) = self.cfg.save(&self.path) {
             self.status = format!("Não foi possível salvar: {e}");
             self.ui_dirty = true;
+        }
+    }
+
+    fn check_update(&mut self) {
+        self.state.update_text = "Verificando…".into();
+        self.ui_dirty = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(match crate::net::latest() {
+                Ok(Some((v, url))) => Msg::Found(v, url),
+                Ok(None) => Msg::Current,
+                Err(e) => Msg::Failed(e),
+            });
+        });
+    }
+
+    fn install_update(&mut self) {
+        let Some(url) = self.found.clone() else { return };
+        self.state.update_text = "Baixando…".into();
+        self.state.update_ready = false;
+        self.ui_dirty = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(match crate::net::download(&url, &exe_path().with_extension("new")) {
+                Ok(()) => Msg::Downloaded,
+                Err(e) => Msg::Failed(e),
+            });
+        });
+    }
+
+    /// O Windows deixa renomear o programa em uso: o antigo vira .old e o novo toma o lugar.
+    fn swap_exe(&mut self) {
+        let exe = exe_path();
+        let (new, old) = (exe.with_extension("new"), exe.with_extension("old"));
+        let _ = std::fs::remove_file(&old);
+        let result = std::fs::rename(&exe, &old).and_then(|_| {
+            std::fs::rename(&new, &exe).inspect_err(|_| {
+                let _ = std::fs::rename(&old, &exe);
+            })
+        });
+        match result {
+            Ok(()) => {
+                self.restart = true;
+                self.quit = true;
+            }
+            Err(e) => self.state.update_text = format!("Não consegui trocar o programa: {e}"),
+        }
+    }
+
+    fn poll_updates(&mut self) {
+        while let Ok(msg) = self.updates.try_recv() {
+            self.ui_dirty = true;
+            match msg {
+                Msg::Found(version, url) => {
+                    self.state.update_text = format!("Nova versão {version} disponível");
+                    self.state.update_ready = true;
+                    self.found = Some(url);
+                    self.notify(format!("Nova versão {version}: veja a aba Atualização"));
+                }
+                Msg::Current => {
+                    self.state.update_text = "Você já está na versão mais recente".into();
+                    self.state.update_ready = false;
+                }
+                Msg::Failed(e) => self.state.update_text = format!("Não foi possível atualizar: {e}"),
+                Msg::Downloaded => self.swap_exe(),
+            }
         }
     }
 
@@ -540,6 +632,8 @@ impl App<'_> {
                 if let Some(&(_, action)) = self.hits.iter().find(|(a, _)| a.contains(x, y)) {
                     match action {
                         Action::Edit => self.set_editing(!self.state.editing),
+                        Action::CheckUpdate => self.check_update(),
+                        Action::Install => self.install_update(),
                         Action::Record => self.toggle_record(),
                         Action::Play => self.command(Command::Play),
                         Action::PlayOwn => {
@@ -619,6 +713,7 @@ impl App<'_> {
     }
 
     unsafe fn tick(&mut self) {
+        self.poll_updates();
         let pad = self.gamepad.as_mut().map(Gamepad::read).unwrap_or_default();
         let (old_pad, old_keys, was_editing) = (self.state.pad, self.state.pressed.clone(), self.state.editing);
         if self.state.tick(&mut self.cfg, key_down, pad) {
@@ -709,7 +804,7 @@ impl App<'_> {
 pub fn run() {
     std::panic::set_hook(Box::new(|info| message(&format!("Erro inesperado:\n{info}"))));
     unsafe {
-        CreateMutexW(null(), 1, wide("KeyLocker.instancia-unica").as_ptr());
+        let mutex = CreateMutexW(null(), 1, wide("KeyLocker.instancia-unica").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             message("O KeyLocker já está aberto (veja o ícone na bandeja).");
             return;
@@ -757,6 +852,7 @@ pub fn run() {
 
         let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
         let path = base.join("KeyLocker").join("config.ini");
+        let (tx, rx) = std::sync::mpsc::channel();
         let mut app = App {
             cfg: Config::load(&path),
             state: State::default(),
@@ -781,7 +877,15 @@ pub fn run() {
             badge: Overlay::new(class.as_ptr()),
             badge_text: (String::new(), 0),
             notice: None,
+            updates: rx,
+            tx,
+            found: None,
+            restart: false,
         };
+        let _ = std::fs::remove_file(exe_path().with_extension("old"));
+        if app.cfg.auto_update {
+            app.check_update();
+        }
         app.tick();
         app.render();
         DragAcceptFiles(window, 1);
@@ -820,5 +924,10 @@ pub fn run() {
         app.stop_record(); // não perde a gravação ao sair
         app.save();
         Shell_NotifyIconW(NIM_DELETE, &tray);
+        if app.restart {
+            // solta a trava de instância única para o programa novo poder abrir
+            CloseHandle(mutex);
+            let _ = std::process::Command::new(exe_path()).spawn();
+        }
     }
 }

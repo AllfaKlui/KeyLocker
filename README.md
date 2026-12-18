@@ -22,6 +22,10 @@ os movimentos do controle. Não precisa de OBS.
 - Modo automático: mostra só o que está em uso.
 - O clique atravessa o overlay e ele não tira o foco do jogo.
 
+Na aba **Teclas**, escolha o modelo: ABNT2, US completo ou US 75% (como o Ajazz
+AK820). A leitura segue a posição física da tecla, em qualquer idioma do
+Windows. A tecla Fn e o botão giratório não são mostrados.
+
 | Atalho | Ação |
 |---|---|
 | Ctrl+Shift+F9 | mostrar / ocultar |
@@ -83,6 +87,24 @@ cargo run --release
 Se o CMake 4 reclamar do SDL2, defina `CMAKE_POLICY_VERSION_MINIMUM=3.5`.
 
 No GitHub, a aba **Actions** gera o `.exe` (artefato `KeyLocker-windows`).
+
+## Atualização automática
+
+O KeyLocker procura sozinho, ao abrir, uma versão nova na aba **Releases** do
+repositório (aba **Atualização**, onde também dá para verificar na hora). Se
+houver, um clique baixa, troca o programa e reabre. As configurações são mantidas.
+
+Para publicar uma versão nova:
+
+1. Envie o código alterado ao GitHub.
+2. Em **Releases > Draft a new release**, crie a tag (por exemplo `v0.6.1`) e
+   clique em **Publish release**.
+3. Em cerca de 3 minutos o GitHub compila e anexa o `.exe` à release. Quem
+   estiver com o programa aberto recebe o aviso na próxima abertura.
+
+A versão do programa é tirada da tag, então não precisa editar o `Cargo.toml`.
+O programa só baixa arquivos publicados em `github.com/AllfaKlui/KeyLocker/releases`.
+Se o repositório for privado, a atualização automática não funciona.
 
 ## Limitações
 

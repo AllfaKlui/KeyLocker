@@ -36,11 +36,16 @@ fn main() {
     }
     out.save_png(format!("{}/overlay.png", args[1])).unwrap();
 
+    let us = Config { model: US75, kb_board: true, relief: true, keys: (0..KEYS.len()).collect(), ..cfg.clone() };
+    draw::keyboard(&us, &pressed, false, 1.0, font).pix.save_png(format!("{}/us75.png", args[1])).unwrap();
+    let (ui, _) = settings::render(&us, &State::default(), None, "Teclado pronto.", 1.0, font);
+    ui.pix.save_png(format!("{}/aba_us.png", args[1])).unwrap();
+
     let loaded = settings::Loaded {
         file: "[11.02] Exemplo.replay".into(),
         players: vec![("Jogador Um".into(), true), ("Jogador Dois".into(), false)],
     };
-    for tab in 0..3 {
+    for tab in 0..4 {
         let mut state = State::default();
         (state.tab, state.players) = (tab, 2);
         let (ui, _) = settings::render(&cfg, &state, Some(&loaded), "Teclado pronto.  Controle: Xbox Series X", 1.0, font);

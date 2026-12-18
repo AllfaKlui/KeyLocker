@@ -2,7 +2,7 @@
 use crate::brawl;
 use crate::canvas::{rgb, rgba, Area, Canvas};
 use crate::config::Config;
-use crate::keys::{compact_layout, Placed, KEYS};
+use crate::keys::{compact_layout, look, Placed, KEYS};
 use crate::pad::*;
 use ab_glyph::FontVec;
 use tiny_skia::PathBuilder;
@@ -15,21 +15,21 @@ const DARK: u32 = 0x0a0c12;
 /// Teclas a desenhar (com a marca de "escolhida"), largura e altura.
 /// No modo teclado as posições são as reais e as vizinhas aparecem apagadas.
 fn key_layout(cfg: &Config) -> (Vec<(Placed, bool)>, f32, f32) {
-    if !cfg.kb_board || cfg.keys.is_empty() {
-        let (placed, w, h) = compact_layout(&cfg.keys);
+    let model = cfg.model;
+    let chosen: Vec<_> = cfg.keys.iter().filter_map(|&i| look(model, i)).collect();
+    if !cfg.kb_board || chosen.is_empty() {
+        let (placed, w, h) = compact_layout(&cfg.keys, model);
         return (placed.into_iter().map(|p| (p, true)).collect(), w, h);
     }
-    let chosen = || cfg.keys.iter().map(|&i| &KEYS[i]);
-    let left = chosen().fold(f32::MAX, |m, k| m.min(k.x));
-    let top = chosen().fold(f32::MAX, |m, k| m.min(k.y));
-    let right = chosen().fold(0.0f32, |m, k| m.max(k.x + k.w));
-    let bottom = chosen().fold(0.0f32, |m, k| m.max(k.y + 1.0));
-    let placed = KEYS
-        .iter()
-        .enumerate()
+    let left = chosen.iter().fold(f32::MAX, |m, k| m.min(k.x));
+    let top = chosen.iter().fold(f32::MAX, |m, k| m.min(k.y));
+    let right = chosen.iter().fold(0.0f32, |m, k| m.max(k.x + k.w));
+    let bottom = chosen.iter().fold(0.0f32, |m, k| m.max(k.y + 1.0));
+    let placed: Vec<_> = (0..KEYS.len())
+        .filter_map(|i| Some((i, look(model, i)?)))
         .filter(|(_, k)| k.x + k.w > left && k.x < right && k.y + 1.0 > top && k.y < bottom)
         .map(|(key, k)| (Placed { key, x: k.x - left, y: k.y - top, w: k.w }, cfg.keys.contains(&key)))
-        .collect::<Vec<_>>();
+        .collect();
     // teclas cortadas pela borda da seleção aumentam a moldura em vez de sumir
     let shift = placed.iter().fold(0.0f32, |m, p| m.min(p.0.x));
     let placed: Vec<_> = placed.into_iter().map(|(p, s)| (Placed { x: p.x - shift, ..p }, s)).collect();
@@ -111,12 +111,13 @@ pub fn keyboard<'a>(cfg: &Config, pressed: &[usize], editing: bool, dpi: f32, fo
         c.rect(plate, 14.0, rgba(0x1a1f2c, 215), rgba(WHITE, 70));
     }
     for (p, chosen) in key_layout(cfg).0 {
+        let Some(shown) = look(cfg.model, p.key) else { continue };
         let a = Area::new(edge + p.x * UNIT + 2.0, edge + p.y * UNIT + 2.0, p.w * UNIT - 4.0, UNIT - 4.0 - if cfg.relief { 3.0 } else { 0.0 });
         if chosen {
-            key(&mut c, cfg, a, 8.0, pressed.contains(&p.key), KEYS[p.key].label, 16.0);
+            key(&mut c, cfg, a, 8.0, pressed.contains(&p.key), shown.label, 16.0);
         } else {
             c.rect(a, 8.0, rgba(0x0f121a, 90), rgba(WHITE, 28));
-            c.label(a, KEYS[p.key].label, 13.0, rgba(WHITE, 70));
+            c.label(a, shown.label, 13.0, rgba(WHITE, 70));
         }
     }
     c

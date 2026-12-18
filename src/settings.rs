@@ -2,13 +2,13 @@
 use crate::canvas::{rgb, Area, Canvas};
 use crate::config::{Config, COLORS, GAMEPAD, KEYBOARD, MAX_SCALE, MIN_SCALE, PLAYER};
 use crate::draw::{player_color, text_on};
-use crate::keys::{index_of, KEYS, PRESETS};
+use crate::keys::{index_of, look, KEYS, MODELS, PRESETS};
 use crate::state::State;
 use ab_glyph::FontVec;
 
 pub const SIZE: (f32, f32) = (860.0, 664.0);
 const CELL: f32 = 36.0;
-const TABS: [&str; 3] = ["Teclas", "Visual", "Replay"];
+const TABS: [&str; 4] = ["Teclas", "Visual", "Replay", "Atualização"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
@@ -36,6 +36,10 @@ pub enum Action {
     Folder,
     Unload,
     Me(usize),
+    Model(u8),
+    AutoUpdate,
+    CheckUpdate,
+    Install,
 }
 
 /// Replay carregado: nome do arquivo e (jogador, é "eu") na ordem dos painéis.
@@ -73,6 +77,9 @@ pub fn apply(action: Action, cfg: &mut Config, state: &mut State) {
         Action::Extras => cfg.extras ^= true,
         Action::ExtrasLeft(on) => cfg.extras_left = on,
         Action::Edit => state.editing ^= true,
+        Action::Model(m) => cfg.model = m,
+        Action::AutoUpdate => cfg.auto_update ^= true,
+        Action::CheckUpdate | Action::Install => {}
         // arquivos e reprodução: quem trata é o programa principal
         Action::Record | Action::Play | Action::PlayOwn | Action::Open | Action::Folder
         | Action::Unload | Action::Me(_) => {}
@@ -133,11 +140,17 @@ impl Ui<'_, '_> {
         self.button(312.0, 90.0, 68.0, "Limpar", false, Action::Clear);
         let label = if detecting { "Aperte as teclas… (clique p/ parar)" } else { "Detectar teclas" };
         self.button(596.0, 90.0, 248.0, label, detecting, Action::Detect);
-        for (i, key) in KEYS.iter().enumerate() {
+        for i in 0..KEYS.len() {
+            let Some(key) = look(self.cfg.model, i) else { continue };
             let a = Area::new(16.0 + key.x * CELL, 140.0 + key.y * CELL, key.w * CELL - 3.0, CELL - 3.0);
             self.area(a, key.label, self.cfg.keys.contains(&i), Action::Key(i));
         }
-        self.text(16.0, 450.0, "Marque as teclas que devem aparecer na tela.", MUTED);
+        self.text(16.0, 450.0, "Modelo do teclado", MUTED);
+        for (m, name) in MODELS.iter().enumerate() {
+            let x = 160.0 + 178.0 * m as f32;
+            self.button(x, 436.0, 170.0, name, self.cfg.model == m as u8, Action::Model(m as u8));
+        }
+        self.text(16.0, 492.0, "Marque as teclas que devem aparecer na tela. A tecla Fn não é enviada ao Windows.", MUTED);
     }
 
     fn look_tab(&mut self) {
@@ -168,6 +181,20 @@ impl Ui<'_, '_> {
         self.button(16.0, 396.0, 472.0, "Automático: mostrar só o que estou usando", cfg.auto_hide, Action::Auto);
         let rate = format!("Atualização: {} vezes por segundo", cfg.hz);
         self.button(16.0, 432.0, 472.0, &rate, false, Action::Rate);
+    }
+
+    fn update_tab(&mut self, state: &State) {
+        let version = format!("Versão instalada: {}", crate::update::VERSION);
+        self.text(16.0, 104.0, &version, WHITE);
+        let text = if state.update_text.is_empty() { "Ainda não verificado" } else { &state.update_text };
+        self.text(16.0, 140.0, text, if state.update_ready { self.cfg.color } else { MUTED });
+        self.button(16.0, 170.0, 220.0, "Verificar agora", false, Action::CheckUpdate);
+        if state.update_ready {
+            self.button(244.0, 170.0, 300.0, "Baixar e instalar (reinicia o programa)", true, Action::Install);
+        }
+        self.button(16.0, 214.0, 528.0, "Verificar sozinho ao abrir o programa", self.cfg.auto_update, Action::AutoUpdate);
+        self.text(16.0, 276.0, "As versões vêm da aba Releases do repositório no GitHub. O programa só baixa", MUTED);
+        self.text(16.0, 298.0, "arquivos publicados por lá, e as suas configurações são mantidas.", MUTED);
     }
 
     fn replay_tab(&mut self, state: &State, loaded: Option<&Loaded>) {
@@ -214,12 +241,13 @@ pub fn render<'f>(cfg: &Config, state: &State, loaded: Option<&Loaded>, status: 
     let mut ui = Ui { c, cfg, hits: Vec::new() };
     ui.text(16.0, 22.0, status, WHITE);
     for (i, name) in TABS.iter().enumerate() {
-        ui.button(16.0 + 126.0 * i as f32, 44.0, 120.0, name, state.tab == i as u8, Action::Tab(i as u8));
+        ui.button(16.0 + 126.0 * i as f32, 44.0, if i == 3 { 140.0 } else { 120.0 }, name, state.tab == i as u8, Action::Tab(i as u8));
     }
     match state.tab {
         0 => ui.keys_tab(state.detecting),
         1 => ui.look_tab(),
-        _ => ui.replay_tab(state, loaded),
+        2 => ui.replay_tab(state, loaded),
+        _ => ui.update_tab(state),
     }
     ui.area(Area::new(16.0, 552.0, 828.0, 34.0), "Mover / redimensionar na tela", state.editing, Action::Edit);
     ui.text(16.0, 610.0, "No jogo: Ctrl+Shift+F9 mostra/oculta · Ctrl+Shift+F10 liga/desliga a edição.", MUTED);
