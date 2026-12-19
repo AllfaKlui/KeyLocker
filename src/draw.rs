@@ -96,12 +96,35 @@ fn edit_frame(c: &mut Canvas, cfg: &Config, (w, h): (f32, f32)) {
     c.rect(Area::new(1.0, 1.0, w - 2.0, h - 2.0), 6.0, rgba(0, 110), rgb(cfg.color));
 }
 
+const HEAD: f32 = 24.0;
+
+/// Título (papel e nome) no topo do painel de um jogador do replay.
+fn heading(c: &mut Canvas, cfg: &Config, title: &str, w: f32) {
+    let mut t = title.to_string();
+    while c.text_width(&t, 14.0) > w - 12.0 && t.pop().is_some() {}
+    c.text(6.0, 17.0, &t, 14.0, rgb(cfg.color));
+}
+
+fn head_of(title: Option<&str>) -> f32 {
+    if title.is_some() { HEAD } else { 0.0 }
+}
+
 pub fn keyboard<'a>(cfg: &Config, pressed: &[usize], editing: bool, dpi: f32, font: &'a FontVec) -> Canvas<'a> {
+    keyboard_in(cfg, cfg.panels[0].scale, None, pressed, editing, dpi, font)
+}
+
+fn keyboard_in<'a>(cfg: &Config, scale: f32, title: Option<&str>, pressed: &[usize], editing: bool, dpi: f32,
+                   font: &'a FontVec) -> Canvas<'a> {
     let size = keyboard_size(cfg);
-    let mut c = Canvas::new(size.0, size.1, cfg.panels[0].scale * dpi, font);
+    let head = head_of(title);
+    let mut c = Canvas::new(size.0, size.1 + head, scale * dpi, font);
     if editing {
-        edit_frame(&mut c, cfg, size);
+        edit_frame(&mut c, cfg, (size.0, size.1 + head));
     }
+    if let Some(t) = title {
+        heading(&mut c, cfg, t, size.0);
+    }
+    c.off.1 = head;
     let edge = border(cfg);
     if cfg.kb_board && !cfg.keys.is_empty() {
         let plate = Area::new(2.0, 2.0, size.0 - 4.0, size.1 - 4.0 - DEPTH);
@@ -162,13 +185,23 @@ fn symbol(c: &mut Canvas, kind: &str, x: f32, y: f32, r: f32, color: u32) {
 }
 
 pub fn gamepad<'a>(cfg: &Config, s: &PadState, editing: bool, dpi: f32, font: &'a FontVec) -> Canvas<'a> {
+    gamepad_in(cfg, cfg.panels[1].scale, None, s, editing, dpi, font)
+}
+
+fn gamepad_in<'a>(cfg: &Config, scale: f32, title: Option<&str>, s: &PadState, editing: bool, dpi: f32,
+                  font: &'a FontVec) -> Canvas<'a> {
     let (w, h) = gamepad_size(cfg);
-    let mut c = Canvas::new(w, h, cfg.panels[1].scale * dpi, font);
+    let head = head_of(title);
+    let mut c = Canvas::new(w, h + head, scale * dpi, font);
     if editing {
-        edit_frame(&mut c, cfg, (w, h));
+        edit_frame(&mut c, cfg, (w, h + head));
     } else if !s.connected {
         return c; // sem controle, nada na tela
     }
+    if let Some(t) = title {
+        heading(&mut c, cfg, t, w);
+    }
+    c.off.1 = head;
     if cfg.extras {
         // coluna dos botões traseiros, ao lado
         let x = if cfg.extras_left { 6.0 } else { 406.0 };
@@ -289,6 +322,33 @@ pub fn actions<'a>(cfg: &Config, slot: usize, name: &str, flags: u16, editing: b
         key(&mut c, cfg, Area::new(x, y, bw, 29.0), 7.0, flags & bit != 0, label, 13.0);
     }
     c
+}
+
+fn player_title(slot: usize, name: &str) -> String {
+    let role = if slot == 0 { "PRINCIPAL".to_string() } else { format!("{}º", slot + 1) };
+    format!("{role} · {name}")
+}
+
+/// Jogador do replay mostrado como teclado, com as teclas do mapeamento.
+pub fn player_keyboard<'a>(cfg: &Config, slot: usize, name: &str, flags: u16, editing: bool, dpi: f32,
+                           font: &'a FontVec) -> Canvas<'a> {
+    let mut view = cfg.clone();
+    view.color = player_color(cfg.color, slot);
+    view.keys = crate::device::mapped_keys(&cfg.kb_map);
+    let pressed = crate::device::keys_from_flags(&cfg.kb_map, flags);
+    let scale = cfg.panels[crate::config::PLAYER + slot].scale;
+    keyboard_in(&view, scale, Some(&player_title(slot, name)), &pressed, editing, dpi, font)
+}
+
+/// Jogador do replay mostrado como controle.
+pub fn player_gamepad<'a>(cfg: &Config, slot: usize, name: &str, flags: u16, editing: bool, dpi: f32,
+                          font: &'a FontVec) -> Canvas<'a> {
+    let mut view = cfg.clone();
+    view.color = player_color(cfg.color, slot);
+    view.extras = false;
+    let state = crate::device::pad_from_flags(&cfg.pad_map, flags);
+    let scale = cfg.panels[crate::config::PLAYER + slot].scale;
+    gamepad_in(&view, scale, Some(&player_title(slot, name)), &state, editing, dpi, font)
 }
 
 pub fn player_color(mine: u32, slot: usize) -> u32 {

@@ -43,6 +43,12 @@ pub struct Config {
     pub model: u8,
     /// Procurar versão nova ao abrir.
     pub auto_update: bool,
+    /// Teclas usadas quando um jogador do replay aparece como "Teclado".
+    pub kb_map: [usize; 9],
+    /// Botões usados quando aparece como "Controle" (índices de `device::PAD_CHOICES`).
+    pub pad_map: [u8; 5],
+    /// Aparelho escolhido por conta do jogo: (id, `device::ACTIONS|KEYBOARD|GAMEPAD`).
+    pub devices: Vec<(u32, u8)>,
 }
 
 impl Default for Config {
@@ -63,11 +69,28 @@ impl Default for Config {
             me: 0,
             model: 0,
             auto_update: true,
+            kb_map: crate::device::default_kb_map(),
+            pad_map: crate::device::PAD_DEFAULT,
+            devices: Vec::new(),
         }
     }
 }
 
 impl Config {
+    pub fn device_of(&self, id: u32) -> u8 {
+        self.devices.iter().find(|d| d.0 == id).map_or(crate::device::ACTIONS, |d| d.1)
+    }
+
+    pub fn set_device(&mut self, id: u32, device: u8) {
+        self.devices.retain(|d| d.0 != id);
+        if device != crate::device::ACTIONS {
+            self.devices.push((id, device));
+        }
+        if self.devices.len() > 64 {
+            self.devices.remove(0);
+        }
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut cfg = Config::default();
         for (name, value) in text.lines().filter_map(|l| l.split_once('=')) {
@@ -77,6 +100,26 @@ impl Config {
                 n if NAMES.contains(&n) => {
                     let i = NAMES.iter().position(|x| *x == n).unwrap_or(0);
                     parse_panel(value, &mut cfg.panels[i])
+                }
+                "kb_map" => {
+                    let ids: Vec<_> = value.split(',').map(index_of).collect();
+                    if ids.len() == 9 && ids.iter().all(Option::is_some) {
+                        for (slot, id) in cfg.kb_map.iter_mut().zip(ids) {
+                            *slot = id.unwrap_or(0);
+                        }
+                    }
+                }
+                "pad_map" => {
+                    let v: Vec<u8> = value.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if v.len() == 5 && v.iter().all(|&x| (x as usize) < crate::device::PAD_CHOICES.len()) {
+                        cfg.pad_map.copy_from_slice(&v);
+                    }
+                }
+                "devices" => {
+                    cfg.devices = value.split(',').filter_map(|p| {
+                        let (id, dev) = p.split_once(':')?;
+                        Some((id.parse().ok()?, dev.parse().ok().filter(|&d: &u8| d <= 2)?))
+                    }).take(64).collect();
                 }
                 "auto_update" => cfg.auto_update = value != "false",
                 "kb_board" => cfg.kb_board = value == "true",
@@ -115,6 +158,10 @@ impl Config {
             "auto_update={}\nmodel={}\nkb_board={}\npad_body={}\nrelief={}\nextras={}\nextras_left={}\nme={}\n",
             self.auto_update, self.model, self.kb_board, self.pad_body, self.relief, self.extras, self.extras_left, self.me
         );
+        let kb: Vec<_> = self.kb_map.iter().map(|&i| KEYS[i].id).collect();
+        let pad: Vec<_> = self.pad_map.iter().map(|x| x.to_string()).collect();
+        let dev: Vec<_> = self.devices.iter().map(|(id, d)| format!("{id}:{d}")).collect();
+        out += &format!("kb_map={}\npad_map={}\ndevices={}\n", kb.join(","), pad.join(","), dev.join(","));
         for (name, p) in NAMES.iter().zip(&self.panels) {
             out += &format!("{name}={}\n", panel(p));
         }
@@ -153,7 +200,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let mut cfg = Config { opacity: 0.5, hz: 30, color: 0x00ff00, pad_body: true, me: 77, model: 2, auto_update: false, ..Config::default() };
+        let mut cfg = Config { opacity: 0.5, hz: 30, color: 0x00ff00, pad_body: true, me: 77, model: 2, auto_update: false, devices: vec![(5, 1), (9, 2)], pad_map: [1, 2, 3, 4, 5], ..Config::default() };
         cfg.panels[GAMEPAD].x = -123;
         assert_eq!(Config::parse(&cfg.serialize()), cfg);
     }

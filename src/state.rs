@@ -46,6 +46,8 @@ pub struct State {
     /// Texto da situação da atualização e se há versão nova para instalar.
     pub update_text: String,
     pub update_ready: bool,
+    /// Esperando uma tecla (false) ou botão do controle (true) para a ação indicada.
+    pub capture: Option<(bool, usize)>,
     /// Atalhos de gravação apertados nesta leitura.
     pub commands: Vec<Command>,
     gamepad_last: bool,
@@ -76,6 +78,21 @@ impl State {
         }
 
         let mut added = false;
+        if let Some((is_pad, slot)) = self.capture {
+            if down(0x1B) {
+                self.capture = None;
+            } else if is_pad {
+                if let Some(choice) = crate::device::pad_choice_down(&pad) {
+                    cfg.pad_map[slot] = choice;
+                    self.capture = None;
+                    added = true;
+                }
+            } else if let Some(i) = KEYS.iter().position(|k| !k.id.starts_with("mouse") && down(k.vk)) {
+                cfg.kb_map[slot] = i;
+                self.capture = None;
+                added = true;
+            }
+        }
         if self.detecting && !self.recording {
             for (i, key) in KEYS.iter().enumerate() {
                 if !key.id.starts_with("mouse") && down(key.vk) && !cfg.keys.contains(&i) {
@@ -182,6 +199,20 @@ mod tests {
         s.game_playing = true;
         assert!(s.visible(&cfg, PLAYER) && s.visible(&cfg, PLAYER + 1) && !s.visible(&cfg, PLAYER + 2));
         assert!(!s.visible(&cfg, KEYBOARD));
+    }
+
+    #[test]
+    fn capture_assigns_key_and_button() {
+        let (mut s, mut cfg) = (State { capture: Some((false, 4)), ..State::default() }, Config::default());
+        assert!(s.tick(&mut cfg, |vk| vk == b'Z' as u16, pad(0)));
+        assert_eq!(cfg.kb_map[4], index_of("Z").unwrap());
+        assert!(s.capture.is_none());
+        s.capture = Some((true, 0));
+        assert!(s.tick(&mut cfg, |_| false, PadState { rt: 1.0, ..pad(0) }));
+        assert_eq!(cfg.pad_map[0], 7);
+        s.capture = Some((false, 0));
+        s.tick(&mut cfg, |vk| vk == 0x1B, pad(0));
+        assert!(s.capture.is_none());
     }
 
     #[test]

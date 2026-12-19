@@ -29,6 +29,8 @@ fn main() {
     shots.push(draw::gamepad(&nice, &ps, false, 1.0, font).pix);
     shots.push(draw::actions(&cfg, 0, "Jogador Um", keylocker::brawl::LEFT | keylocker::brawl::LIGHT, false, 1.0, font).pix);
     shots.push(draw::actions(&nice, 1, "Jogador Dois", keylocker::brawl::JUMP, false, 1.0, font).pix);
+    draw::player_keyboard(&cfg, 0, "Jogador Um", keylocker::brawl::LEFT | keylocker::brawl::LIGHT, false, 1.0, font).pix.save_png(format!("{}/pkb.png", args[1])).unwrap();
+    draw::player_gamepad(&nice, 1, "Jogador Dois", keylocker::brawl::RIGHT | keylocker::brawl::JUMP | keylocker::brawl::DODGE, false, 1.0, font).pix.save_png(format!("{}/ppad.png", args[1])).unwrap();
     let mut out = Pixmap::new(1060, 1090).unwrap();
     out.fill(keylocker::canvas::rgb(0x4a5a48));
     for (p, (x, y)) in shots.iter().zip([(10, 10), (10, 345), (10, 775), (540, 775), (650, 10), (650, 170)]) {
@@ -43,9 +45,9 @@ fn main() {
 
     let loaded = settings::Loaded {
         file: "[11.02] Exemplo.replay".into(),
-        players: vec![("Jogador Um".into(), true), ("Jogador Dois".into(), false)],
+        players: vec![("Jogador Um".into(), true, 1), ("Jogador Dois".into(), false, 2)],
     };
-    for tab in 0..4 {
+    for tab in 0..5 {
         let mut state = State::default();
         (state.tab, state.players) = (tab, 2);
         let (ui, _) = settings::render(&cfg, &state, Some(&loaded), "Teclado pronto.  Controle: Xbox Series X", 1.0, font);

@@ -2,6 +2,7 @@
 pub mod brawl;
 pub mod canvas;
 pub mod config;
+pub mod device;
 pub mod draw;
 pub mod keys;
 pub mod pad;

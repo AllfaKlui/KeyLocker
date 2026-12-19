@@ -7,7 +7,7 @@ use keylocker::pad::{self, Family, PadState};
 use keylocker::replay::{clock, Player, Recording, Source, MAX_MS, SPEEDS};
 use keylocker::settings::{self, Action, Loaded};
 use keylocker::state::{Command, State};
-use keylocker::draw;
+use keylocker::{device, draw};
 use sdl2::controller::{Axis, Button, GameController};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -521,7 +521,7 @@ impl App<'_> {
     fn loaded(&self) -> Option<Loaded> {
         let (file, m) = self.game.as_ref()?;
         let players = m.order(self.cfg.me).into_iter().take(brawl::MAX_PLAYERS)
-            .map(|i| (m.players[i].name.clone(), m.players[i].id == self.cfg.me))
+            .map(|i| (m.players[i].name.clone(), m.players[i].id == self.cfg.me, self.cfg.device_of(m.players[i].id)))
             .collect();
         Some(Loaded { file: file.clone(), players })
     }
@@ -662,6 +662,16 @@ impl App<'_> {
                                 }
                             }
                         }
+                        Action::Device(slot) => {
+                            if let Some((_, m)) = &self.game {
+                                if let Some(&i) = m.order(self.cfg.me).get(slot) {
+                                    let id = m.players[i].id;
+                                    let next = (self.cfg.device_of(id) + 1) % 3;
+                                    self.cfg.set_device(id, next);
+                                    self.changed();
+                                }
+                            }
+                        }
                         Action::Folder => {
                             let dir = recordings_dir(&self.path);
                             let _ = std::fs::create_dir_all(&dir);
@@ -754,7 +764,7 @@ impl App<'_> {
                     self.flags[slot] = now;
                     self.dirty[PLAYER + slot] = true;
                 }
-                players.push((m.players[i].name.clone(), now));
+                players.push((m.players[i].name.clone(), now, self.cfg.device_of(m.players[i].id)));
             }
         }
         for i in 0..PANELS {
@@ -765,8 +775,13 @@ impl App<'_> {
                     KEYBOARD => draw::keyboard(&view, &self.state.pressed, editing, self.dpi, self.font),
                     GAMEPAD => draw::gamepad(&self.cfg, &self.state.pad, editing, self.dpi, self.font),
                     _ => {
-                        let (name, now) = &players[i - PLAYER];
-                        draw::actions(&self.cfg, i - PLAYER, name, *now, editing, self.dpi, self.font)
+                        let (name, now, device) = &players[i - PLAYER];
+                        let slot = i - PLAYER;
+                        match *device {
+                            device::KEYBOARD => draw::player_keyboard(&self.cfg, slot, name, *now, editing, self.dpi, self.font),
+                            device::GAMEPAD => draw::player_gamepad(&self.cfg, slot, name, *now, editing, self.dpi, self.font),
+                            _ => draw::actions(&self.cfg, slot, name, *now, editing, self.dpi, self.font),
+                        }
                     }
                 };
                 let p = self.cfg.panels[i];

@@ -8,7 +8,7 @@ use ab_glyph::FontVec;
 
 pub const SIZE: (f32, f32) = (860.0, 664.0);
 const CELL: f32 = 36.0;
-const TABS: [&str; 4] = ["Teclas", "Visual", "Replay", "Atualização"];
+const TABS: [&str; 5] = ["Teclas", "Visual", "Replay", "Comandos", "Atualização"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
@@ -40,12 +40,18 @@ pub enum Action {
     AutoUpdate,
     CheckUpdate,
     Install,
+    /// Muda o aparelho do jogador (posição na lista do replay).
+    Device(usize),
+    /// Clique e aperte: tecla do teclado ou botão do controle para uma ação.
+    MapKey(usize),
+    MapPad(usize),
+    MapReset,
 }
 
-/// Replay carregado: nome do arquivo e (jogador, é "eu") na ordem dos painéis.
+/// Replay carregado: nome do arquivo e (jogador, é "eu", aparelho) na ordem dos painéis.
 pub struct Loaded {
     pub file: String,
-    pub players: Vec<(String, bool)>,
+    pub players: Vec<(String, bool, u8)>,
 }
 
 pub fn apply(action: Action, cfg: &mut Config, state: &mut State) {
@@ -53,6 +59,7 @@ pub fn apply(action: Action, cfg: &mut Config, state: &mut State) {
         Action::Tab(t) => {
             state.tab = t;
             state.detecting = false;
+            state.capture = None;
         }
         Action::Preset(i) => cfg.keys = PRESETS[i].1.iter().filter_map(|id| index_of(id)).collect(),
         Action::Clear => cfg.keys.clear(),
@@ -80,9 +87,16 @@ pub fn apply(action: Action, cfg: &mut Config, state: &mut State) {
         Action::Model(m) => cfg.model = m,
         Action::AutoUpdate => cfg.auto_update ^= true,
         Action::CheckUpdate | Action::Install => {}
+        Action::MapKey(i) => state.capture = if state.capture == Some((false, i)) { None } else { Some((false, i)) },
+        Action::MapPad(i) => state.capture = if state.capture == Some((true, i)) { None } else { Some((true, i)) },
+        Action::MapReset => {
+            cfg.kb_map = crate::device::default_kb_map();
+            cfg.pad_map = crate::device::PAD_DEFAULT;
+            state.capture = None;
+        }
         // arquivos e reprodução: quem trata é o programa principal
         Action::Record | Action::Play | Action::PlayOwn | Action::Open | Action::Folder
-        | Action::Unload | Action::Me(_) => {}
+        | Action::Unload | Action::Me(_) | Action::Device(_) => {}
     }
 }
 
@@ -183,6 +197,33 @@ impl Ui<'_, '_> {
         self.button(16.0, 432.0, 472.0, &rate, false, Action::Rate);
     }
 
+    fn commands_tab(&mut self, state: &State) {
+        use crate::device::{KB_ACTIONS, PAD_ACTIONS, PAD_CHOICES};
+        self.text(16.0, 100.0, "O replay guarda ações do jogo (pular, atacar...), não as teclas. Diga aqui quais teclas e", MUTED);
+        self.text(16.0, 122.0, "botões você usa; vale para quem aparecer como Teclado ou Controle na aba Replay.", MUTED);
+        self.text(16.0, 164.0, "Teclado", WHITE);
+        self.text(450.0, 164.0, "Controle (direções no analógico esquerdo)", WHITE);
+        for (i, name) in KB_ACTIONS.iter().enumerate() {
+            let y = 182.0 + i as f32 * 36.0;
+            self.text(16.0, y + 14.0, name, MUTED);
+            let waiting = state.capture == Some((false, i));
+            let key = self.cfg.kb_map[i];
+            let label = if waiting { "Aperte uma tecla…".to_string() }
+                        else { look(self.cfg.model, key).map_or(KEYS[key].label, |k| k.label).to_string() };
+            self.button(170.0, y, 160.0, &label, waiting, Action::MapKey(i));
+        }
+        for (i, name) in PAD_ACTIONS.iter().enumerate() {
+            let y = 182.0 + i as f32 * 36.0;
+            self.text(450.0, y + 14.0, name, MUTED);
+            let waiting = state.capture == Some((true, i));
+            let label = if waiting { "Aperte o botão…" } else { PAD_CHOICES[self.cfg.pad_map[i] as usize] };
+            self.button(620.0, y, 160.0, label, waiting, Action::MapPad(i));
+        }
+        self.button(450.0, 392.0, 330.0, "Restaurar padrão", false, Action::MapReset);
+        self.text(450.0, 444.0, "Esc cancela. Os padrões são só uma suposição:", MUTED);
+        self.text(450.0, 466.0, "ajuste para os comandos que você configurou no jogo.", MUTED);
+    }
+
     fn update_tab(&mut self, state: &State) {
         let version = format!("Versão instalada: {}", crate::update::VERSION);
         self.text(16.0, 104.0, &version, WHITE);
@@ -207,7 +248,7 @@ impl Ui<'_, '_> {
         self.hits.push((zone, Action::Open));
 
         if let Some(l) = loaded {
-            for (slot, (name, me)) in l.players.iter().enumerate() {
+            for (slot, (name, me, device)) in l.players.iter().enumerate() {
                 let y = 176.0 + slot as f32 * 38.0;
                 let role = if slot == 0 { "Principal".into() } else { format!("{}º", slot + 1) };
                 self.text(16.0, y + 14.0, &role, player_color(self.cfg.color, slot));
@@ -218,6 +259,8 @@ impl Ui<'_, '_> {
                 let p = self.cfg.panels[PLAYER + slot];
                 self.button(374.0, y, 90.0, "Mostrar", p.visible, Action::Show(PLAYER + slot));
                 self.stepper(480.0, y, p.scale, Action::Scale(PLAYER + slot, -1), Action::Scale(PLAYER + slot, 1));
+                let label = format!("Usa: {}", crate::device::DEVICES[*device as usize % 3]);
+                self.button(630.0, y, 150.0, &label, *device != crate::device::ACTIONS, Action::Device(slot));
             }
             let play = if state.playing { "Parar" } else { "Reproduzir (Ctrl+Shift+F7)" };
             self.button(16.0, 336.0, 300.0, play, state.playing, Action::Play);
@@ -241,12 +284,13 @@ pub fn render<'f>(cfg: &Config, state: &State, loaded: Option<&Loaded>, status: 
     let mut ui = Ui { c, cfg, hits: Vec::new() };
     ui.text(16.0, 22.0, status, WHITE);
     for (i, name) in TABS.iter().enumerate() {
-        ui.button(16.0 + 126.0 * i as f32, 44.0, if i == 3 { 140.0 } else { 120.0 }, name, state.tab == i as u8, Action::Tab(i as u8));
+        ui.button(16.0 + 126.0 * i as f32, 44.0, if i == 4 { 140.0 } else { 120.0 }, name, state.tab == i as u8, Action::Tab(i as u8));
     }
     match state.tab {
         0 => ui.keys_tab(state.detecting),
         1 => ui.look_tab(),
         2 => ui.replay_tab(state, loaded),
+        3 => ui.commands_tab(state),
         _ => ui.update_tab(state),
     }
     ui.area(Area::new(16.0, 552.0, 828.0, 34.0), "Mover / redimensionar na tela", state.editing, Action::Edit);

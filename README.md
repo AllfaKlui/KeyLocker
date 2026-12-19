@@ -41,8 +41,12 @@ Na aba **Replay**, arraste um arquivo `.replay` (ficam em
 3. Abra o mesmo replay no jogo e aperte **Ctrl+Shift+F7** quando ele começar.
    Ajuste com Ctrl+Shift+← e →.
 
-O painel mostra ações do jogo (pular, ataque leve, esquiva...), não as teclas
-físicas. Atualizações do jogo podem mudar o formato do arquivo.
+Cada jogador tem o botão **Usa:** que alterna entre **Ações** (pular, ataque leve,
+esquiva...), **Teclado** e **Controle**. A escolha é lembrada por conta do jogo.
+O replay guarda ações, não teclas físicas; por isso a aba **Comandos** deixa você
+dizer quais teclas e botões usa (clique no campo e aperte a tecla ou botão; Esc
+cancela). Os padrões são só uma suposição. Atualizações do jogo podem mudar o
+formato do arquivo.
 
 Formato do arquivo documentado por
 [BrawlhallaReplayLibrary](https://github.com/allhailcheese/BrawlhallaReplayLibrary) (MIT).
