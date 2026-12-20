@@ -1,3 +1,4 @@
+
 name: build
 on:
   push:
@@ -32,3 +33,16 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: target/release/keylocker.exe
+      - name: Criar a release sozinha (versão do Cargo.toml)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          gh release view "v$v" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "A release v$v já existe, nada a fazer."
+          } else {
+            gh release create "v$v" target/release/keylocker.exe --title "KeyLocker $v" --target "${{ github.sha }}" --generate-notes
+          }
