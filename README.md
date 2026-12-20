@@ -51,6 +51,23 @@ formato do arquivo.
 Formato do arquivo documentado por
 [BrawlhallaReplayLibrary](https://github.com/allhailcheese/BrawlhallaReplayLibrary) (MIT).
 
+## Vídeo com as teclas (.mp4)
+
+O arquivo `.replay` não tem imagem, só comandos. Por isso o vídeo vem de uma
+gravação sua do replay rodando no jogo (Xbox Game Bar: Win+Alt+R, ShadowPlay, OBS...).
+
+1. Instale o ffmpeg uma vez: abra o Terminal do Windows e rode `winget install ffmpeg`
+   (depois feche e abra o KeyLocker). Ou coloque `ffmpeg.exe` e `ffprobe.exe` ao lado
+   do `KeyLocker.exe`.
+2. Na aba **Replay**, carregue o `.replay` e escolha quem é você e o aparelho de cada um.
+3. Na aba **Vídeo**, clique em **Escolher vídeo gravado** (ou arraste o arquivo).
+4. Ache no vídeo o instante em que a partida começa e clique em **Marcar aqui**.
+   Use o ajuste fino do atraso até as teclas acenderem junto com os golpes.
+5. Escolha o canto das teclas e clique em **Exportar .mp4**. O arquivo novo fica ao lado
+   do original (`nome_teclas.mp4`) e o original não é alterado.
+
+O tamanho das teclas no vídeo segue o "Tamanho" de cada jogador na aba Replay.
+
 ## Visual
 
 Na aba **Visual**: teclas soltas ou em formato de teclado, só botões ou desenho

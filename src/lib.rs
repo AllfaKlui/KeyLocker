@@ -10,3 +10,4 @@ pub mod replay;
 pub mod settings;
 pub mod state;
 pub mod update;
+pub mod video;

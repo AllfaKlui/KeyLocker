@@ -40,17 +40,37 @@ fn main() {
 
     let us = Config { model: US75, kb_board: true, relief: true, keys: (0..KEYS.len()).collect(), ..cfg.clone() };
     draw::keyboard(&us, &pressed, false, 1.0, font).pix.save_png(format!("{}/us75.png", args[1])).unwrap();
-    let (ui, _) = settings::render(&us, &State::default(), None, "Teclado pronto.", 1.0, font);
+    let (ui, _) = settings::render(&us, &State::default(), None, &settings::VideoView { tools: true, replay: false, file: None, preview: None, pos_ms: 0, duration_ms: 0, offset_ms: 0, exporting: None, message: "", done: false }, "Teclado pronto.", 1.0, font);
     ui.pix.save_png(format!("{}/aba_us.png", args[1])).unwrap();
 
     let loaded = settings::Loaded {
         file: "[11.02] Exemplo.replay".into(),
         players: vec![("Jogador Um".into(), true, 1), ("Jogador Dois".into(), false, 2)],
     };
-    for tab in 0..5 {
+    let game = keylocker::brawl::Match {
+        version: 1,
+        length: 60000,
+        players: vec![
+            keylocker::brawl::Player { entity: 1, id: 1, name: "Jogador Um".into(), inputs: vec![(0, 4 | 128)] },
+            keylocker::brawl::Player { entity: 2, id: 2, name: "Jogador Dois".into(), inputs: vec![(0, 8 | 16)] },
+        ],
+    };
+    let mut vcfg = cfg.clone();
+    vcfg.me = 1;
+    vcfg.set_device(1, 1);
+    vcfg.set_device(2, 2);
+    let layer = keylocker::video::overlay(&vcfg, &game, &[4 | 128, 8 | 16], 0.3, font);
+    let mut shot = tiny_skia::Pixmap::new(576, 324).unwrap();
+    shot.fill(keylocker::canvas::rgb(0x3a5f4a));
+    let frame = keylocker::video::compose(shot.data(), (576, 324), layer.as_ref(), 0);
+    for tab in 0..6 {
         let mut state = State::default();
         (state.tab, state.players) = (tab, 2);
-        let (ui, _) = settings::render(&cfg, &state, Some(&loaded), "Teclado pronto.  Controle: Xbox Series X", 1.0, font);
+        let view = settings::VideoView {
+            tools: true, replay: true, file: Some("partida_gravada.mp4"), preview: frame.as_ref(), pos_ms: 21500,
+            duration_ms: 64000, offset_ms: 3200, exporting: Some((450, 2000)), message: "Dica: ajuste o atraso até a tecla acender junto com o golpe.", done: true,
+        };
+        let (ui, _) = settings::render(&cfg, &state, Some(&loaded), &view, "Teclado pronto.  Controle: Xbox Series X", 1.0, font);
         ui.pix.save_png(format!("{}/aba{tab}.png", args[1])).unwrap();
     }
 }

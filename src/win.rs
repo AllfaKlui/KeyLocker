@@ -7,7 +7,8 @@ use keylocker::pad::{self, Family, PadState};
 use keylocker::replay::{clock, Player, Recording, Source, MAX_MS, SPEEDS};
 use keylocker::settings::{self, Action, Loaded};
 use keylocker::state::{Command, State};
-use keylocker::{device, draw};
+use keylocker::video::{self, Info, Session};
+use keylocker::draw;
 use sdl2::controller::{Axis, Button, GameController};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -32,6 +33,14 @@ enum Msg {
     Current,
     Failed(String),
     Downloaded,
+}
+
+/// Respostas das threads do vídeo.
+enum VMsg {
+    Probed(PathBuf, Result<Info, String>),
+    Frame(u32, Result<Vec<u8>, String>),
+    Progress(u32, u32),
+    Done(Result<PathBuf, String>),
 }
 
 enum Event {
@@ -282,8 +291,8 @@ fn latest_recording(dir: &std::path::Path) -> Option<PathBuf> {
         .max()
 }
 
-unsafe fn choose_file(dir: &std::path::Path) -> Option<PathBuf> {
-    let filter = wide("Replays e gravações\0*.replay;*.klr\0");
+unsafe fn choose_file(dir: &std::path::Path, filter: &str) -> Option<PathBuf> {
+    let filter = wide(filter);
     let start = wide(&dir.to_string_lossy());
     let mut file = [0u16; 1024];
     let mut dialog: OPENFILENAMEW = std::mem::zeroed();
@@ -305,10 +314,10 @@ fn exe_path() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| "keylocker.exe".into())
 }
 
-struct App<'f> {
+struct App {
     cfg: Config,
     state: State,
-    font: &'f FontVec,
+    font: &'static FontVec,
     path: PathBuf,
     dpi: f32,
     overlays: [Overlay; PANELS],
@@ -338,9 +347,17 @@ struct App<'f> {
     tx: std::sync::mpsc::Sender<Msg>,
     found: Option<String>,
     restart: bool,
+    /// Teclas desenhadas por último (para só redesenhar quando mudam).
+    shown_keys: Vec<usize>,
+    tools: Option<video::Tools>,
+    video: Option<Session>,
+    video_note: String,
+    video_rx: std::sync::mpsc::Receiver<VMsg>,
+    video_tx: std::sync::mpsc::Sender<VMsg>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl App<'_> {
+impl App {
     fn changed(&mut self) {
         self.dirty = [true; PANELS];
         self.ui_dirty = true;
@@ -517,6 +534,144 @@ impl App<'_> {
         }
     }
 
+    // ---- vídeo ----
+
+    fn video_error(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        match &mut self.video {
+            Some(v) => v.message = text,
+            None => self.video_note = text,
+        }
+        self.ui_dirty = true;
+    }
+
+    fn open_video(&mut self, file: PathBuf) {
+        self.state.tab = 4;
+        self.ui_dirty = true;
+        if self.tools.is_none() {
+            self.tools = video::find_tools();
+        }
+        let Some(tools) = &self.tools else {
+            return self.video_error("O ffmpeg não foi encontrado. Instale com: winget install ffmpeg");
+        };
+        self.video_note = "Lendo o vídeo…".into();
+        let (ffprobe, tx) = (tools.ffprobe.clone(), self.video_tx.clone());
+        std::thread::spawn(move || {
+            let info = video::probe(&ffprobe, &file);
+            let _ = tx.send(VMsg::Probed(file, info));
+        });
+    }
+
+    /// Pede o quadro da posição atual; se já há um sendo lido, só guarda o pedido mais novo.
+    fn request_frame(&mut self) {
+        let (Some(v), Some(tools)) = (&mut self.video, &self.tools) else { return };
+        if v.loading {
+            v.wanted = Some(v.pos_ms);
+            return;
+        }
+        v.loading = true;
+        let (ffmpeg, path, pos, size, tx) = (tools.ffmpeg.clone(), v.path.clone(), v.pos_ms, v.size(), self.video_tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(VMsg::Frame(pos, video::frame_at(&ffmpeg, &path, pos, size)));
+        });
+    }
+
+    fn rebuild_preview(&mut self) {
+        let game = self.game.as_ref().map(|(_, m)| m);
+        if let Some(v) = &mut self.video {
+            v.rebuild(&self.cfg, game, self.font);
+        }
+    }
+
+    fn start_export(&mut self) {
+        use std::sync::atomic::Ordering;
+        if self.video.as_ref().is_some_and(|v| v.exporting.is_some()) {
+            self.cancel.store(true, Ordering::Relaxed);
+            return;
+        }
+        let (Some(tools), Some(v), Some((_, m))) = (&self.tools, &mut self.video, &self.game) else {
+            return self.video_error("Carregue um replay e escolha um vídeo");
+        };
+        self.cancel.store(false, Ordering::Relaxed);
+        let job = video::Job { ffmpeg: tools.ffmpeg.clone(), video: v.path.clone(), out: video::output_path(&v.path),
+                               info: v.info, offset_ms: v.offset_ms, corner: self.cfg.video_corner };
+        v.exporting = Some((0, 1));
+        v.message = String::new();
+        v.output = None;
+        let (cfg, m, font, cancel, tx) = (self.cfg.clone(), m.clone(), self.font, self.cancel.clone(), self.video_tx.clone());
+        std::thread::spawn(move || {
+            let report = tx.clone();
+            let result = video::export(&job, &cfg, &m, font, &cancel, &mut |a, b| {
+                let _ = report.send(VMsg::Progress(a, b));
+            });
+            let _ = tx.send(VMsg::Done(result));
+        });
+        self.ui_dirty = true;
+    }
+
+    fn poll_video(&mut self) {
+        while let Ok(msg) = self.video_rx.try_recv() {
+            self.ui_dirty = true;
+            match msg {
+                VMsg::Probed(path, Ok(info)) => {
+                    self.video_note.clear();
+                    self.video = Some(Session::new(path, info));
+                    self.request_frame();
+                }
+                VMsg::Probed(_, Err(e)) => self.video_error(format!("Vídeo não aberto: {e}")),
+                VMsg::Frame(pos, result) => {
+                    let Some(v) = &mut self.video else { continue };
+                    v.loading = false;
+                    match result {
+                        Ok(frame) => {
+                            let size = v.size();
+                            v.frame = Some((frame, size));
+                        }
+                        Err(e) => v.message = e,
+                    }
+                    let _ = pos;
+                    if let Some(v) = &mut self.video {
+                        if v.wanted.take().is_some_and(|w| w != pos) {
+                            self.request_frame();
+                        }
+                    }
+                }
+                VMsg::Progress(a, b) => {
+                    if let Some(v) = &mut self.video {
+                        v.exporting = Some((a, b));
+                    }
+                }
+                VMsg::Done(result) => {
+                    let Some(v) = &mut self.video else { continue };
+                    v.exporting = None;
+                    match result {
+                        Ok(path) => {
+                            v.message = format!("Pronto: {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                            v.output = Some(path);
+                        }
+                        Err(e) => v.message = e,
+                    }
+                }
+            }
+        }
+    }
+
+    fn video_view_action(&mut self, action: Action) {
+        let Some(v) = &mut self.video else { return };
+        match action {
+            Action::VideoSeek(permille) => v.seek(v.info.duration_ms as i64 * permille as i64 / 1000),
+            Action::VideoStep(ms) => v.seek(v.pos_ms as i64 + ms as i64),
+            Action::VideoMark => v.offset_ms = v.pos_ms as i64,
+            Action::VideoOffset(ms) => v.offset_ms = (v.offset_ms + ms as i64).clamp(-600_000, 3_600_000),
+            _ => {}
+        }
+        match action {
+            Action::VideoSeek(_) | Action::VideoStep(_) => self.request_frame(),
+            _ => {}
+        }
+        self.ui_dirty = true;
+    }
+
     /// Nome e posição (0 = eu) de cada jogador carregado.
     fn loaded(&self) -> Option<Loaded> {
         let (file, m) = self.game.as_ref()?;
@@ -644,7 +799,7 @@ impl App<'_> {
                             }
                         }
                         Action::Open => {
-                            if let Some(file) = choose_file(&game_replays_dir()) {
+                            if let Some(file) = choose_file(&game_replays_dir(), "Replays e gravações\0*.replay;*.klr\0") {
                                 self.open(file);
                             }
                         }
@@ -671,6 +826,27 @@ impl App<'_> {
                                     self.changed();
                                 }
                             }
+                        }
+                        Action::VideoOpen => {
+                            let filter = "Vídeos\0*.mp4;*.mkv;*.mov;*.avi;*.webm;*.flv\0";
+                            let start = std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("Videos")).unwrap_or_default();
+                            if let Some(file) = choose_file(&start, filter) {
+                                self.open_video(file);
+                            }
+                        }
+                        Action::VideoSeek(_) | Action::VideoStep(_) | Action::VideoMark | Action::VideoOffset(_) => {
+                            self.video_view_action(action);
+                        }
+                        Action::VideoExport => self.start_export(),
+                        Action::VideoShow => {
+                            if let Some(dir) = self.video.as_ref().and_then(|v| v.output.as_ref()?.parent().map(PathBuf::from)) {
+                                ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&dir.to_string_lossy()).as_ptr(),
+                                              null(), null(), SW_SHOWNORMAL);
+                            }
+                        }
+                        Action::VideoCorner => {
+                            settings::apply(action, &mut self.cfg, &mut self.state);
+                            self.changed();
                         }
                         Action::Folder => {
                             let dir = recordings_dir(&self.path);
@@ -712,7 +888,13 @@ impl App<'_> {
             Event::Tray(WM_LBUTTONDBLCLK) => self.open_settings(),
             Event::Tray(WM_RBUTTONUP) => self.tray_menu(),
             Event::Tray(_) => {}
-            Event::Drop(file) => self.open(file),
+            Event::Drop(file) => {
+                if video::is_video(&file) {
+                    self.open_video(file);
+                } else {
+                    self.open(file);
+                }
+            }
             Event::CloseSettings => {
                 self.settings_open = false;
                 self.state.detecting = false;
@@ -724,8 +906,9 @@ impl App<'_> {
 
     unsafe fn tick(&mut self) {
         self.poll_updates();
+        self.poll_video();
         let pad = self.gamepad.as_mut().map(Gamepad::read).unwrap_or_default();
-        let (old_pad, old_keys, was_editing) = (self.state.pad, self.state.pressed.clone(), self.state.editing);
+        let (old_pad, was_editing) = (self.state.pad, self.state.editing);
         if self.state.tick(&mut self.cfg, key_down, pad) {
             self.changed();
         }
@@ -733,28 +916,31 @@ impl App<'_> {
             self.set_editing(self.state.editing);
         }
         self.transport();
-        self.dirty[KEYBOARD] |= old_keys != self.state.pressed;
+        if self.shown_keys != self.state.pressed {
+            self.shown_keys.clone_from(&self.state.pressed); // reaproveita a memória
+            self.dirty[KEYBOARD] = true;
+        }
         self.dirty[GAMEPAD] |= old_pad != self.state.pad;
 
-        let status = match &self.gamepad {
-            None => "Teclado pronto.  Leitura de controle indisponível.".into(),
-            Some(g) if pad.connected => format!("Teclado pronto.  Controle: {}", g.name),
-            Some(_) => "Teclado pronto.  Nenhum controle detectado.".into(),
-        };
-        if status != self.status && !self.status.starts_with("Não") {
-            self.status = status;
+        if (self.status.is_empty() || old_pad.connected != pad.connected) && !self.status.starts_with("Não") {
+            self.status = match &self.gamepad {
+                None => "Teclado pronto.  Leitura de controle indisponível.".into(),
+                Some(g) if pad.connected => format!("Teclado pronto.  Controle: {}", g.name),
+                Some(_) => "Teclado pronto.  Nenhum controle detectado.".into(),
+            };
             self.ui_dirty = true;
         }
     }
 
     /// Só redesenha o que mudou.
     unsafe fn render(&mut self) {
-        // Na reprodução, o teclado mostra as teclas que foram gravadas.
-        let mut view = self.cfg.clone();
-        if let Some(Source::Own(rec)) = self.player.as_ref().map(|p| &p.source) {
-            view.keys = rec.keys.clone();
-        }
-        // jogadores do replay: (nome, comandos agora), na ordem "eu primeiro"
+        // Na reprodução de uma gravação, o teclado mostra as teclas que foram gravadas.
+        let own_keys = match self.player.as_ref().map(|p| &p.source) {
+            Some(Source::Own(rec)) => Some(&rec.keys),
+            _ => None,
+        };
+        let keys_empty = own_keys.map_or(self.cfg.keys.is_empty(), |k| k.is_empty());
+        // jogadores do replay: (posição na partida, comandos agora, aparelho), na ordem "eu primeiro"
         let mut players = Vec::new();
         if let Some((_, m)) = &self.game {
             let t = self.player.as_ref().map_or(0, |p| p.position as u32);
@@ -764,24 +950,27 @@ impl App<'_> {
                     self.flags[slot] = now;
                     self.dirty[PLAYER + slot] = true;
                 }
-                players.push((m.players[i].name.clone(), now, self.cfg.device_of(m.players[i].id)));
+                players.push((i, now, self.cfg.device_of(m.players[i].id)));
             }
         }
         for i in 0..PANELS {
-            let visible = self.state.visible(&view, i);
+            let visible = self.state.visible_with(&self.cfg, i, keys_empty);
             if visible && (self.dirty[i] || !self.overlays[i].shown) {
                 let editing = self.state.editing;
                 let canvas = match i {
-                    KEYBOARD => draw::keyboard(&view, &self.state.pressed, editing, self.dpi, self.font),
+                    KEYBOARD => match own_keys {
+                        Some(keys) => {
+                            let view = Config { keys: keys.clone(), ..self.cfg.clone() };
+                            draw::keyboard(&view, &self.state.pressed, editing, self.dpi, self.font)
+                        }
+                        None => draw::keyboard(&self.cfg, &self.state.pressed, editing, self.dpi, self.font),
+                    },
                     GAMEPAD => draw::gamepad(&self.cfg, &self.state.pad, editing, self.dpi, self.font),
                     _ => {
-                        let (name, now, device) = &players[i - PLAYER];
                         let slot = i - PLAYER;
-                        match *device {
-                            device::KEYBOARD => draw::player_keyboard(&self.cfg, slot, name, *now, editing, self.dpi, self.font),
-                            device::GAMEPAD => draw::player_gamepad(&self.cfg, slot, name, *now, editing, self.dpi, self.font),
-                            _ => draw::actions(&self.cfg, slot, name, *now, editing, self.dpi, self.font),
-                        }
+                        let (idx, now, device) = players[slot];
+                        let name = self.game.as_ref().map_or("", |(_, m)| m.players[idx].name.as_str());
+                        draw::player_panel(&self.cfg, device, slot, name, now, editing, self.dpi, self.font)
                     }
                 };
                 let p = self.cfg.panels[i];
@@ -802,7 +991,23 @@ impl App<'_> {
         }
         self.badge.show(show);
         if self.ui_dirty && self.settings_open {
-            let (canvas, hits) = settings::render(&self.cfg, &self.state, self.loaded().as_ref(), &self.status, self.dpi, self.font);
+            if self.state.tab == 4 {
+                self.rebuild_preview(); // a prévia acompanha replay, aparelho, tamanho e canto
+            }
+            let note = self.video_note.clone();
+            let view = settings::VideoView {
+                tools: self.tools.is_some(),
+                replay: self.game.is_some(),
+                file: self.video.as_ref().and_then(|v| v.path.file_name()).and_then(|n| n.to_str()),
+                preview: self.video.as_ref().and_then(|v| v.preview.as_ref()),
+                pos_ms: self.video.as_ref().map_or(0, |v| v.pos_ms),
+                duration_ms: self.video.as_ref().map_or(0, |v| v.info.duration_ms),
+                offset_ms: self.video.as_ref().map_or(0, |v| v.offset_ms),
+                exporting: self.video.as_ref().and_then(|v| v.exporting),
+                message: self.video.as_ref().map_or(note.as_str(), |v| v.message.as_str()),
+                done: self.video.as_ref().is_some_and(|v| v.output.is_some()),
+            };
+            let (canvas, hits) = settings::render(&self.cfg, &self.state, self.loaded().as_ref(), &view, &self.status, self.dpi, self.font);
             self.hits = hits;
             IMAGE.with(|i| {
                 let (pixels, w, h) = &mut *i.borrow_mut();
@@ -817,7 +1022,15 @@ impl App<'_> {
 }
 
 pub fn run() {
-    std::panic::set_hook(Box::new(|info| message(&format!("Erro inesperado:\n{info}"))));
+    std::panic::set_hook(Box::new(|info| {
+        // deixa um registro para quem usa o programa poder enviar ao desenvolvedor
+        let log = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("KeyLocker").join("erro.log"));
+        if let Some(log) = log {
+            let _ = std::fs::create_dir_all(log.parent().unwrap_or(&log));
+            let _ = std::fs::write(&log, format!("KeyLocker {}\n{info}\n", keylocker::update::VERSION));
+        }
+        message(&format!("Erro inesperado (salvo em %APPDATA%\\KeyLocker\\erro.log):\n{info}"));
+    }));
     unsafe {
         let mutex = CreateMutexW(null(), 1, wide("KeyLocker.instancia-unica").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -868,10 +1081,12 @@ pub fn run() {
         let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
         let path = base.join("KeyLocker").join("config.ini");
         let (tx, rx) = std::sync::mpsc::channel();
+        let (video_tx, video_rx) = std::sync::mpsc::channel();
+        let font: &'static FontVec = Box::leak(Box::new(font));
         let mut app = App {
             cfg: Config::load(&path),
             state: State::default(),
-            font: &font,
+            font,
             path,
             dpi,
             overlays: std::array::from_fn(|_| Overlay::new(class.as_ptr())),
@@ -896,6 +1111,13 @@ pub fn run() {
             tx,
             found: None,
             restart: false,
+            shown_keys: Vec::new(),
+            tools: video::find_tools(),
+            video: None,
+            video_note: String::new(),
+            video_rx,
+            video_tx,
+            cancel: Default::default(),
         };
         let _ = std::fs::remove_file(exe_path().with_extension("old"));
         if app.cfg.auto_update {

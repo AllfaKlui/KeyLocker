@@ -123,6 +123,11 @@ impl State {
     }
 
     pub fn visible(&self, cfg: &Config, panel: usize) -> bool {
+        self.visible_with(cfg, panel, cfg.keys.is_empty())
+    }
+
+    /// Igual a `visible`, para quando a lista de teclas mostrada não é a da configuração.
+    pub fn visible_with(&self, cfg: &Config, panel: usize, keys_empty: bool) -> bool {
         if !cfg.panels[panel].visible {
             return false;
         }
@@ -136,7 +141,7 @@ impl State {
         if self.game_playing {
             return false;
         }
-        let empty = panel == KEYBOARD && cfg.keys.is_empty();
+        let empty = panel == KEYBOARD && keys_empty;
         let unused = cfg.auto_hide && (panel == GAMEPAD) != self.gamepad_last;
         let disconnected = panel == GAMEPAD && !self.pad.connected;
         !(self.hidden || empty || unused || disconnected)

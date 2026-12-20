@@ -49,6 +49,8 @@ pub struct Config {
     pub pad_map: [u8; 5],
     /// Aparelho escolhido por conta do jogo: (id, `device::ACTIONS|KEYBOARD|GAMEPAD`).
     pub devices: Vec<(u32, u8)>,
+    /// Canto do vídeo onde ficam as teclas (0 a 3, ver `video::CORNERS`).
+    pub video_corner: u8,
 }
 
 impl Default for Config {
@@ -72,6 +74,7 @@ impl Default for Config {
             kb_map: crate::device::default_kb_map(),
             pad_map: crate::device::PAD_DEFAULT,
             devices: Vec::new(),
+            video_corner: 0,
         }
     }
 }
@@ -115,6 +118,7 @@ impl Config {
                         cfg.pad_map.copy_from_slice(&v);
                     }
                 }
+                "video_corner" => cfg.video_corner = value.parse().ok().filter(|&c: &u8| c < 4).unwrap_or(0),
                 "devices" => {
                     cfg.devices = value.split(',').filter_map(|p| {
                         let (id, dev) = p.split_once(':')?;
@@ -161,7 +165,7 @@ impl Config {
         let kb: Vec<_> = self.kb_map.iter().map(|&i| KEYS[i].id).collect();
         let pad: Vec<_> = self.pad_map.iter().map(|x| x.to_string()).collect();
         let dev: Vec<_> = self.devices.iter().map(|(id, d)| format!("{id}:{d}")).collect();
-        out += &format!("kb_map={}\npad_map={}\ndevices={}\n", kb.join(","), pad.join(","), dev.join(","));
+        out += &format!("kb_map={}\npad_map={}\ndevices={}\nvideo_corner={}\n", kb.join(","), pad.join(","), dev.join(","), self.video_corner);
         for (name, p) in NAMES.iter().zip(&self.panels) {
             out += &format!("{name}={}\n", panel(p));
         }
@@ -200,7 +204,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let mut cfg = Config { opacity: 0.5, hz: 30, color: 0x00ff00, pad_body: true, me: 77, model: 2, auto_update: false, devices: vec![(5, 1), (9, 2)], pad_map: [1, 2, 3, 4, 5], ..Config::default() };
+        let mut cfg = Config { opacity: 0.5, hz: 30, color: 0x00ff00, pad_body: true, me: 77, model: 2, auto_update: false, devices: vec![(5, 1), (9, 2)], pad_map: [1, 2, 3, 4, 5], video_corner: 3, ..Config::default() };
         cfg.panels[GAMEPAD].x = -123;
         assert_eq!(Config::parse(&cfg.serialize()), cfg);
     }

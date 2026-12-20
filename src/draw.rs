@@ -351,6 +351,16 @@ pub fn player_gamepad<'a>(cfg: &Config, slot: usize, name: &str, flags: u16, edi
     gamepad_in(&view, scale, Some(&player_title(slot, name)), &state, editing, dpi, font)
 }
 
+/// Painel de um jogador do replay no aparelho escolhido (`device::ACTIONS|KEYBOARD|GAMEPAD`).
+pub fn player_panel<'a>(cfg: &Config, device: u8, slot: usize, name: &str, flags: u16, editing: bool, dpi: f32,
+                        font: &'a FontVec) -> Canvas<'a> {
+    match device {
+        crate::device::KEYBOARD => player_keyboard(cfg, slot, name, flags, editing, dpi, font),
+        crate::device::GAMEPAD => player_gamepad(cfg, slot, name, flags, editing, dpi, font),
+        _ => actions(cfg, slot, name, flags, editing, dpi, font),
+    }
+}
+
 pub fn player_color(mine: u32, slot: usize) -> u32 {
     use crate::config::COLORS;
     if slot == 0 {

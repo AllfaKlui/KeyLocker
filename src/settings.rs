@@ -8,7 +8,7 @@ use ab_glyph::FontVec;
 
 pub const SIZE: (f32, f32) = (860.0, 664.0);
 const CELL: f32 = 36.0;
-const TABS: [&str; 5] = ["Teclas", "Visual", "Replay", "Comandos", "Atualização"];
+const TABS: [&str; 6] = ["Teclas", "Visual", "Replay", "Comandos", "Vídeo", "Atualização"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
@@ -46,6 +46,32 @@ pub enum Action {
     MapKey(usize),
     MapPad(usize),
     MapReset,
+    VideoOpen,
+    /// Posição na barra, de 0 a 1000.
+    VideoSeek(u16),
+    /// Anda no vídeo (ms).
+    VideoStep(i32),
+    /// Marca a posição atual como o início do replay.
+    VideoMark,
+    /// Ajuste fino do atraso (ms).
+    VideoOffset(i32),
+    VideoCorner,
+    VideoExport,
+    VideoShow,
+}
+
+/// O que a aba Vídeo precisa para se desenhar.
+pub struct VideoView<'a> {
+    pub tools: bool,
+    pub replay: bool,
+    pub file: Option<&'a str>,
+    pub preview: Option<&'a tiny_skia::Pixmap>,
+    pub pos_ms: u32,
+    pub duration_ms: u32,
+    pub offset_ms: i64,
+    pub exporting: Option<(u32, u32)>,
+    pub message: &'a str,
+    pub done: bool,
 }
 
 /// Replay carregado: nome do arquivo e (jogador, é "eu", aparelho) na ordem dos painéis.
@@ -96,7 +122,9 @@ pub fn apply(action: Action, cfg: &mut Config, state: &mut State) {
         }
         // arquivos e reprodução: quem trata é o programa principal
         Action::Record | Action::Play | Action::PlayOwn | Action::Open | Action::Folder
-        | Action::Unload | Action::Me(_) | Action::Device(_) => {}
+        | Action::Unload | Action::Me(_) | Action::Device(_) | Action::VideoOpen | Action::VideoSeek(_)
+        | Action::VideoStep(_) | Action::VideoMark | Action::VideoOffset(_) | Action::VideoExport | Action::VideoShow => {}
+        Action::VideoCorner => cfg.video_corner = (cfg.video_corner + 1) % 4,
     }
 }
 
@@ -224,6 +252,114 @@ impl Ui<'_, '_> {
         self.text(450.0, 466.0, "ajuste para os comandos que você configurou no jogo.", MUTED);
     }
 
+    fn video_tab(&mut self, v: &VideoView) {
+        use crate::video::{clock, PREVIEW};
+        let (pw, ph) = (PREVIEW.0 as f32, PREVIEW.1 as f32);
+        self.button(16.0, 90.0, 230.0, "Escolher vídeo gravado", false, Action::VideoOpen);
+        let tools = if v.tools { "ffmpeg encontrado" } else { "ffmpeg não encontrado" };
+        self.text(262.0, 104.0, tools, if v.tools { MUTED } else { 0xfb923c });
+        let area = Area::new(16.0, 132.0, pw, ph);
+        self.c.rect(area, 4.0, rgb(0x0b0d13), rgb(0x343b4f));
+        match v.preview {
+            Some(p) => {
+                let (x, y) = (16.0 + (pw - p.width() as f32) / 2.0, 132.0 + (ph - p.height() as f32) / 2.0);
+                let scale = self.c.scale;
+                crate::video::draw_preview(&mut self.c.pix, p, x, y, scale);
+            }
+            None => {
+                let lines: [&str; 4] = if v.tools {
+                    ["1. Grave o replay rodando no jogo (Xbox Game Bar: Win+Alt+R)", "2. Clique em Escolher vídeo gravado, ou arraste o arquivo para cá",
+                     "3. Ache o início da partida e clique em Marcar", "4. Ajuste o atraso e clique em Exportar .mp4"]
+                } else {
+                    ["O ffmpeg é necessário para ler e gravar vídeo.", "Abra o Terminal do Windows e rode:  winget install ffmpeg",
+                     "Depois feche e abra o KeyLocker de novo.", "(ou coloque ffmpeg.exe e ffprobe.exe ao lado do KeyLocker.exe)"]
+                };
+                for (i, l) in lines.iter().enumerate() {
+                    self.c.label(Area::new(16.0, 190.0 + 32.0 * i as f32, pw, 24.0), l, 13.0, rgb(MUTED));
+                }
+            }
+        }
+        if v.file.is_none() {
+            return self.video_side(v);
+        }
+        // barra de posição: cada pedaço é clicável
+        const SEGMENTS: u16 = 48;
+        let seg = pw / SEGMENTS as f32;
+        let filled = if v.duration_ms == 0 { 0.0 } else { v.pos_ms as f32 / v.duration_ms as f32 };
+        self.c.rect(Area::new(16.0, 466.0, pw, 14.0), 4.0, rgb(0x1d2230), rgb(0x343b4f));
+        self.c.fill(Area::new(18.0, 468.0, ((pw - 4.0) * filled).max(0.0), 10.0), 3.0, rgb(self.cfg.color));
+        if v.duration_ms > 0 && v.offset_ms >= 0 && v.offset_ms <= v.duration_ms as i64 {
+            let x = 16.0 + pw * v.offset_ms as f32 / v.duration_ms as f32;
+            self.c.fill(Area::new(x - 1.0, 462.0, 3.0, 22.0), 1.0, rgb(0xfacc15));
+        }
+        for i in 0..SEGMENTS {
+            let a = Area::new(16.0 + seg * i as f32, 462.0, seg, 22.0);
+            self.hits.push((a, Action::VideoSeek((i as u32 * 1000 / (SEGMENTS as u32 - 1)) as u16)));
+        }
+        for (i, (label, ms)) in [("-5s", -5000), ("-1s", -1000), ("-0,1s", -100), ("+0,1s", 100), ("+1s", 1000), ("+5s", 5000)]
+            .into_iter().enumerate() {
+            self.button(16.0 + 62.0 * i as f32, 492.0, 58.0, label, false, Action::VideoStep(ms));
+        }
+        let time = format!("{} / {}", clock(v.pos_ms as i64), clock(v.duration_ms as i64));
+        self.text(400.0, 506.0, &time, WHITE);
+        self.video_side(v);
+    }
+
+    fn video_side(&mut self, v: &VideoView) {
+        use crate::video::{clock, CORNERS};
+        let x = 612.0;
+        if let Some(file) = v.file {
+            let mut name = file.to_string();
+            while self.c.text_width(&name, 14.0) > 230.0 && name.pop().is_some() {}
+            self.text(x, 144.0, &name, WHITE);
+        }
+        self.text(x, 176.0, "Início do replay no vídeo", MUTED);
+        self.text(x, 200.0, &clock(v.offset_ms), self.cfg.color);
+        self.button(x, 216.0, 232.0, "Marcar aqui (posição atual)", false, Action::VideoMark);
+        self.text(x, 268.0, "Ajuste fino do atraso", MUTED);
+        for (i, (label, ms)) in [("-1s", -1000), ("-0,1s", -100), ("+0,1s", 100), ("+1s", 1000)].into_iter().enumerate() {
+            self.button(x + 58.0 * i as f32, 282.0, 54.0, label, false, Action::VideoOffset(ms));
+        }
+        self.text(x, 332.0, "Onde ficam as teclas", MUTED);
+        self.button(x, 346.0, 232.0, CORNERS[self.cfg.video_corner as usize % 4], false, Action::VideoCorner);
+        let label = if v.exporting.is_some() { "Cancelar exportação" } else { "Exportar .mp4" };
+        let ready = v.file.is_some() && v.replay && v.tools;
+        if ready || v.exporting.is_some() {
+            self.button(x, 396.0, 232.0, label, v.exporting.is_some(), Action::VideoExport);
+        } else {
+            let why = if !v.replay { "Carregue um replay na aba Replay" } else { "Escolha um vídeo primeiro" };
+            self.text(x, 410.0, why, 0xfb923c);
+        }
+        let mut y = 444.0;
+        let mut lines = Vec::new();
+        if let Some((a, b)) = v.exporting {
+            lines.push(format!("Gravando… {}%", a as u64 * 100 / b.max(1) as u64));
+        }
+        lines.extend(self.wrap(v.message, 232.0));
+        for line in &lines {
+            self.text(x, y, line, MUTED);
+            y += 22.0;
+        }
+        if v.done {
+            self.button(x, y + 4.0, 232.0, "Abrir a pasta do vídeo", false, Action::VideoShow);
+        }
+    }
+
+    /// Quebra o texto em linhas que cabem na largura.
+    fn wrap(&self, text: &str, width: f32) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        for word in text.split_whitespace() {
+            let joined = lines.last().map(|l| format!("{l} {word}")).unwrap_or_else(|| word.to_string());
+            if lines.is_empty() || self.c.text_width(&joined, 14.0) > width {
+                lines.push(word.to_string());
+            } else if let Some(last) = lines.last_mut() {
+                *last = joined;
+            }
+        }
+        lines.truncate(4);
+        lines
+    }
+
     fn update_tab(&mut self, state: &State) {
         let version = format!("Versão instalada: {}", crate::update::VERSION);
         self.text(16.0, 104.0, &version, WHITE);
@@ -277,20 +413,21 @@ impl Ui<'_, '_> {
 }
 
 /// Desenha a tela e devolve as áreas clicáveis.
-pub fn render<'f>(cfg: &Config, state: &State, loaded: Option<&Loaded>, status: &str, dpi: f32,
+pub fn render<'f>(cfg: &Config, state: &State, loaded: Option<&Loaded>, video: &VideoView, status: &str, dpi: f32,
                   font: &'f FontVec) -> (Canvas<'f>, Vec<(Area, Action)>) {
     let mut c = Canvas::new(SIZE.0, SIZE.1, dpi, font);
     c.pix.fill(rgb(0x11141c));
     let mut ui = Ui { c, cfg, hits: Vec::new() };
     ui.text(16.0, 22.0, status, WHITE);
     for (i, name) in TABS.iter().enumerate() {
-        ui.button(16.0 + 126.0 * i as f32, 44.0, if i == 4 { 140.0 } else { 120.0 }, name, state.tab == i as u8, Action::Tab(i as u8));
+        ui.button(16.0 + 126.0 * i as f32, 44.0, if i == 5 { 140.0 } else { 120.0 }, name, state.tab == i as u8, Action::Tab(i as u8));
     }
     match state.tab {
         0 => ui.keys_tab(state.detecting),
         1 => ui.look_tab(),
         2 => ui.replay_tab(state, loaded),
         3 => ui.commands_tab(state),
+        4 => ui.video_tab(video),
         _ => ui.update_tab(state),
     }
     ui.area(Area::new(16.0, 552.0, 828.0, 34.0), "Mover / redimensionar na tela", state.editing, Action::Edit);
